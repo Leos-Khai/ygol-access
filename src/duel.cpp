@@ -36,7 +36,7 @@
 #include "text.h"
 
 constexpr size_t kBlockSize = 0xD94, kCounts = 0x0C, kZones = 0x4C, kZoneSize = 0x18;
-constexpr size_t kHand = 0x19C, kExtraDeck = 0x55C, kGraveyard = 0x7B4, kBanished = 0xA0C;
+constexpr size_t kHand = 0x19C, kDeck = 0x37C, kExtraDeck = 0x55C, kGraveyard = 0x7B4, kBanished = 0xA0C;
 constexpr size_t kTurnPlayer = 0x3774, kPhase = 0x3788;
 enum Count { kHandCount, kDeckCount, kGraveyardCount, kExtraCount, kBanishedCount };
 
@@ -295,6 +295,132 @@ static bool g_panelInfoAllowed;  // whether that card is known (not a face-down 
 // A card's instance number (unique per duel) from its pile or zone word, as the engine's lookup 0x140044480 reads it.
 static int InstanceOf(uint32_t word) { return (int)((word >> 14) & 1) + (int)((word >> 23) & 0xFF) * 2; }
 
+// The word that holds a location's card: a field zone's 24-byte record or a pile entry.
+static uint32_t WordAt(Loc l) {
+    if (const uint8_t* slot = FieldSlot(l)) return *(const uint32_t*)slot;
+    size_t pile = l.zone == 13 ? kHand : l.zone == 14 ? kExtraDeck : l.zone == 15 ? kDeck :
+                  l.zone == 16 ? kGraveyard : l.zone == 17 ? kBanished : 0;
+    if (!pile || l.index < 0 || l.index >= 120) return 0;
+    return ((const uint32_t*)(Block(l.side) + pile))[l.index];
+}
+
+// ---- Target arrows ---------------------------------------------------------------------------------------
+// While an activated effect waits in a chain, or an attack has been declared, the game draws an arrow from the
+// card to each of its targets. Record_AddSelectedTarget (0x14008BA20, via Record_StoreTarget 0x14008B830) stores
+// one effect target per call in the effect record: word 11 (+0x16) is the source card's instance, word 14
+// (+0x1C) the number selected, word 16 (+0x20) the number stored, and word 17 (+0x22) the first target. Attack
+// declaration (animation 12) carries the attacker and target zones instead. Both are kept only as long as the
+// arrows are: effect links while the chain is building (animations 35 to 53), attack links until the battle ends.
+struct TargetRef {
+    Loc where;
+    int16_t id;
+    int instance;
+};
+struct TargetLink {
+    Loc source;
+    int16_t id;
+    int instance;
+    bool attack;
+    std::vector<TargetRef> targets;
+};
+static std::vector<TargetLink> g_targetLinks;  // game thread only
+static bool g_chainBuilding;  // an activation was shown and its chain has not resolved yet
+static Loc g_lastActivation;
+static int16_t g_lastActivationId;
+static int g_lastActivationInstance;
+static ULONGLONG g_lastActivationAt;
+
+static bool SameCard(Loc l, int16_t id, int instance) {
+    uint32_t word = WordAt(l);
+    return IdOf(word) == id && InstanceOf(word) == instance;
+}
+
+// The card with an instance number (the effect record's word 11), across both fields and piles.
+static bool FindInstance(int instance, Loc& out) {
+    for (int side = 0; side < 2; ++side) {
+        for (int zone = 0; zone <= 12; ++zone) {
+            uint32_t word = *(const uint32_t*)Zone(side, zone);
+            if (IdOf(word) && InstanceOf(word) == instance) {
+                out = Loc{side, zone, 0};
+                return true;
+            }
+        }
+        Count counts[] = {kHandCount, kExtraCount, kDeckCount, kGraveyardCount, kBanishedCount};
+        size_t piles[] = {kHand, kExtraDeck, kDeck, kGraveyard, kBanished};
+        for (int z = 0; z < 5; ++z) {
+            const uint32_t* words = (const uint32_t*)(Block(side) + piles[z]);
+            for (int i = 0, n = CountOf(side, counts[z]); i < n && i < 120; ++i)
+                if (IdOf(words[i]) && InstanceOf(words[i]) == instance) {
+                    out = Loc{side, 13 + z, i};
+                    return true;
+                }
+        }
+    }
+    return false;
+}
+
+static TargetLink* FindTargetLink(Loc source, int instance, bool attack) {
+    for (TargetLink& link : g_targetLinks)
+        if (link.attack == attack && link.instance == instance && link.source.side == source.side &&
+            link.source.zone == source.zone)
+            return &link;
+    return nullptr;
+}
+
+static void ClearTargetLinks(bool attack) {
+    std::erase_if(g_targetLinks, [attack](const TargetLink& link) { return link.attack == attack; });
+}
+
+// A target on the field is still the card the arrow points at (it may have moved or been replaced).
+static bool TargetStillValid(const TargetRef& target) {
+    if (target.where.zone < 0 || target.where.zone > 12) return false;
+    uint32_t word = WordAt(target.where);
+    return IdOf(word) == target.id && InstanceOf(word) == target.instance;
+}
+
+// The link's source is still where it was when it targeted (or attacked).
+static bool LinkStillValid(const TargetLink& link) { return SameCard(link.source, link.id, link.instance); }
+
+static void AddTargetLink(Loc source, int16_t sourceId, int sourceInstance, Loc target, int16_t targetId,
+                          int targetInstance, bool attack) {
+    TargetLink* link = FindTargetLink(source, sourceInstance, attack);
+    if (!link) {
+        g_targetLinks.push_back(TargetLink{source, sourceId, sourceInstance, attack, {}});
+        link = &g_targetLinks.back();
+    }
+    for (const TargetRef& existing : link->targets)
+        if (existing.where.side == target.side && existing.where.zone == target.zone &&
+            existing.instance == targetInstance)
+            return;
+    link->targets.push_back(TargetRef{target, targetId, targetInstance});
+}
+
+// "Targeting X in your monster zone 2, Y in the opponent's Graveyard" for a card under the cursor, or empty.
+static std::wstring TargetLinksText(Loc l, int instance) {
+    std::wstring out;
+    for (auto it = g_targetLinks.begin(); it != g_targetLinks.end();) {
+        if (!LinkStillValid(*it)) {
+            it = g_targetLinks.erase(it);
+            continue;
+        }
+        if (it->source.side == l.side && it->source.zone == l.zone && it->instance == instance) {
+            std::wstring targets;
+            for (const TargetRef& target : it->targets) {
+                if (!TargetStillValid(target)) continue;
+                std::wstring name = CardName(target.where, target.where.zone <= 6 ? L"a face-down monster" : L"a set card");
+                if (!targets.empty()) targets += L", ";
+                targets += name + L" in " + Where(target.where);
+            }
+            if (!targets.empty()) {
+                if (!out.empty()) out += L". ";
+                out += (it->attack ? L"attacking " : L"targeting ") + targets;
+            }
+        }
+        ++it;
+    }
+    return out;
+}
+
 // A material's name from (side, zone, instance): a field zone holds one card; in the hand or a pile, the card with
 // that instance (the low 16 bits of the event's a4).
 static std::wstring MaterialName(int side, int zone, int instance) {
@@ -320,11 +446,20 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         g_inDuel = g_dealt = true;
         g_duelStartAt = GetTickCount64();
         g_turn = 0;
+        g_chainBuilding = false;
+        g_targetLinks.clear();
         say = L"Duel start";
         break;
     case 2:  // DuelEnd: 1 local won, 2 other won, 3 draw
         say = a2 == 1 ? L"You win the duel" : a2 == 2 ? L"You lose the duel" : L"The duel is a draw";
         g_inDuel = g_dealt = false;
+        g_chainBuilding = false;
+        g_targetLinks.clear();
+        break;
+    case 10:  // AttackReset
+    case 13:  // Battle
+    case 14:  // BattleEnd
+        ClearTargetLinks(true);  // the attack arrow is gone
         break;
     case 5:  // PhaseChange: side, phase. The engine sends no TurnStart for the first turn: turns count at Draw Phases.
         g_inDuel = true;
@@ -450,6 +585,11 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         Loc l = Unpack((uint32_t)a2);
         int16_t id = (int16_t)(a3 & 0x3FFF);  // a3 is the card id, a4 its location again
         if (id <= 0) id = CardAt(l);
+        g_chainBuilding = true;
+        g_lastActivation = l;
+        g_lastActivationId = id;
+        g_lastActivationInstance = InstanceOf(WordAt(l));
+        g_lastActivationAt = GetTickCount64();
         say = Does(l.side, L"activate") + L" " + Name(id) + (l.zone <= 12 ? L" in " : L" from ") + Place(l);
         break;
     }
@@ -464,14 +604,23 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         break;
     }
     case 12:  // AttackDeclare: attacker side | zone << 8, target side, target zone (< 0 cancelled, >= 7 direct)
+        ClearTargetLinks(true);  // a declaration replaces the previous attack arrow
         if (a4 >= 0 && g_state) {
             Loc attacker{a2 & 0xFF & 1, (a2 >> 8) & 0xFF, 0}, target{a3 & 1, a4, 0};
             say = CardName(attacker, L"A monster") + L" in " + Where(attacker) +
                   (a4 >= 7 ? std::wstring(L" attacks directly") : L" attacks " + CardName(target, L"a face-down monster") + L" in " + Where(target));
+            if (a4 >= 0 && a4 < 7 && FieldSlot(attacker) && FieldSlot(target)) {
+                uint32_t attackerWord = WordAt(attacker), targetWord = WordAt(target);
+                if (IdOf(attackerWord) && IdOf(targetWord))
+                    AddTargetLink(attacker, IdOf(attackerWord), InstanceOf(attackerWord), target, IdOf(targetWord),
+                                  InstanceOf(targetWord), true);
+            }
         }
         break;
     case 53:  // ChainResolve: side, a3, chain length in the low 16 bits
         if ((a4 & 0xFFFF) > 1) say = L"Chain of " + std::to_wstring(a4 & 0xFFFF) + L" resolves";
+        g_chainBuilding = false;
+        ClearTargetLinks(false);  // the effect arrows are gone; attack links last until the battle ends
         break;
     case 6:  // TurnStart: the "Turn Change" banner; the Draw Phase announcement says the turn
         MenuSpokeElsewhere(L"Turn Change");
@@ -566,6 +715,10 @@ static std::wstring CursorText(Loc l, int16_t& id) {
     default:
         if (!id) say = Where(l) + L", empty";
         else say = DescribeCard(l, id);
+    }
+    if (id) {
+        std::wstring links = TargetLinksText(l, InstanceOf(WordAt(l)));
+        if (!links.empty()) say += L", " + links;
     }
     say[0] = towupper(say[0]);  // "Your Deck", not "your Deck"
     return say;
@@ -795,6 +948,34 @@ static void CheckListSelection() {
     for (int i = 0; i < n; ++i) last[i] = words[i];
 }
 
+// Effect targets are added through Record_AddSelectedTarget(record, side, zone). The record's word 11 is the
+// activated card's instance; the chain-building flag keeps target picks made while an effect resolves from being
+// mistaken for arrows. If a record does not carry the instance, the activation that just happened is the source.
+using AddSelectedTargetFn = void(__fastcall*)(uint8_t* record, int side, int zone);
+static AddSelectedTargetFn g_addSelectedTarget;
+static void __fastcall AddSelectedTargetHook(uint8_t* record, int side, int zone) {
+    g_addSelectedTarget(record, side, zone);
+    if (!g_chainBuilding || !InDuel() || !record || zone < 0 || zone > 12) return;
+    Loc source{};
+    int instance = *(const uint16_t*)(record + 0x16);
+    bool found = instance != 0 && FindInstance(instance, source);
+    if (!found && GetTickCount64() - g_lastActivationAt < 10000 &&
+        (*(const uint16_t*)record & 0x3FFF) == (g_lastActivationId & 0x3FFF) && FieldSlot(g_lastActivation)) {
+        source = g_lastActivation;
+        instance = g_lastActivationInstance;
+        found = true;
+    }
+    if (!found || source.zone < 0 || source.zone > 12) return;
+    int16_t sourceId = CardAt(source);
+    Loc target{side & 1, zone, 0};
+    int16_t targetId = CardAt(target);
+    if (!sourceId || !targetId) return;
+    int sourceInstance = InstanceOf(WordAt(source)), targetInstance = InstanceOf(WordAt(target));
+    AddTargetLink(source, sourceId, sourceInstance, target, targetId, targetInstance, false);
+    Log("target link: %s (%d) targets %s (%d)", ToUtf8(Name(sourceId)).c_str(), sourceInstance,
+        ToUtf8(Name(targetId)).c_str(), targetInstance);
+}
+
 using DuelDispatchFn = void(__fastcall*)(void* game, double dt);
 static DuelDispatchFn g_duelDispatch;
 static void __fastcall DuelDispatchHook(void* game, double dt) {
@@ -826,6 +1007,13 @@ bool DuelHooksInstall() {
     void* show = FindInGame("CardDetailsDuel::ShowCard",
         "40 55 56 57 41 56 41 57 48 83 EC 60 48 C7 44 24 20 FE FF FF FF 48 89 9C 24 A0 00 00 00 0F 29 74 24 50");
     if (show && MH_CreateHook(show, (void*)&ShowCardHook, (void**)&g_showCard) == MH_OK) MH_EnableHook(show);
+    if (uint8_t* addTarget = FindInGame("Record_AddSelectedTarget",
+            "48 89 5C 24 18 48 89 6C 24 20 56 57 41 54 41 55 41 56 48 83 EC 20 0F B7 41 1C 8B EA 4D 63 E0 48 8B "
+            "F9 66 83 F8 05 73 11 45 33 C9")) {
+        if (MH_CreateHook(addTarget, (void*)&AddSelectedTargetHook, (void**)&g_addSelectedTarget) == MH_OK)
+            MH_EnableHook(addTarget);
+        else Log("Could not hook Record_AddSelectedTarget");
+    }
     if (uint8_t* moved = FindInGame("DuelCursor::Moved",
             "40 57 48 83 EC 60 48 C7 44 24 30 FE FF FF FF 48 89 5C 24 70 0F 29 74 24 50 48 8B 05 ?? ?? ?? ?? 48 33 C4 "
             "48 89 44 24 40 48 8D 54 24 38 48 8D 0D ?? ?? ?? ?? E8")) {
