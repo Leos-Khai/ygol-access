@@ -2,10 +2,12 @@
 
 #include <windows.h>
 
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 void Log(const char* fmt, ...);
@@ -56,9 +58,9 @@ std::wstring DescribeProp(uint32_t first, uint32_t second) {
     return out.str();
 }
 
-// CARD_Prop.bin from YGO_2020.dat: the .toc lists "<size hex> <name length hex> <path>" per file, stored back to
-// back in the .dat, each starting on a 4-byte boundary (tools/extract.py).
-static std::vector<uint32_t> LoadPropFile() {
+// A file from YGO_2020.dat. The .toc lists "<size hex> <name length hex> <path>" per file, stored back to back in
+// the .dat, each starting on a 4-byte boundary (tools/extract.py).
+static std::vector<uint8_t> LoadGameFile(const char* wantedPath) {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring dir(exe);
@@ -74,18 +76,25 @@ static std::vector<uint32_t> LoadPropFile() {
         if (!(fields >> sizeHex >> lenHex)) continue;
         std::getline(fields >> std::ws, path);
         uint64_t size = std::stoull(sizeHex, nullptr, 16);
-        if (path == "bin\\CARD_Prop.bin") {
+        if (path == wantedPath) {
             std::ifstream dat(dir + L"YGO_2020.dat", std::ios::binary);
-            std::vector<uint32_t> words(size / 4);
+            std::vector<uint8_t> bytes(size);
             dat.seekg((std::streamoff)offset);
-            dat.read((char*)words.data(), (std::streamsize)(words.size() * 4));
-            if (dat) return words;
+            dat.read((char*)bytes.data(), (std::streamsize)bytes.size());
+            if (dat) return bytes;
             break;
         }
         offset = (offset + size + 3) & ~3ull;
     }
-    Log("CARD_Prop.bin not found in YGO_2020.dat");
+    Log("%s not found in YGO_2020.dat", wantedPath);
     return {};
+}
+
+static std::vector<uint32_t> LoadPropFile() {
+    std::vector<uint8_t> bytes = LoadGameFile("bin\\CARD_Prop.bin");
+    std::vector<uint32_t> words(bytes.size() / 4);
+    memcpy(words.data(), bytes.data(), words.size() * 4);
+    return words;
 }
 
 std::wstring CardSummary(int16_t cardId) {
@@ -98,4 +107,21 @@ std::wstring CardSummary(int16_t cardId) {
     });
     auto it = props.find(cardId);
     return it == props.end() ? L"" : DescribeProp(it->second.first, it->second.second);
+}
+
+// bin\pd_limits.bin: a u16 count followed by that many u16 card ids. The deck editor marks these cards forbidden
+// (red symbol on the card) and counts the deck as having "Limited cards".
+bool IsForbiddenCard(int16_t cardId) {
+    static std::once_flag once;
+    static std::unordered_set<int16_t> forbidden;
+    std::call_once(once, [] {
+        std::vector<uint8_t> bytes = LoadGameFile("bin\\pd_limits.bin");
+        if (bytes.size() < 2) return;
+        uint16_t count = (uint16_t)(bytes[0] | bytes[1] << 8);
+        size_t available = (bytes.size() - 2) / 2;
+        for (size_t i = 0; i < count && i < available; ++i)
+            forbidden.insert((int16_t)(bytes[2 + i * 2] | bytes[3 + i * 2] << 8));
+        Log("Forbidden cards: %zu", forbidden.size());
+    });
+    return forbidden.count(cardId) != 0;
 }
