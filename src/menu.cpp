@@ -1059,8 +1059,14 @@ ULONGLONG MenuLastGameKeyAt() { return g_gameKeyAt; }
 
 void MenuSetCardInfo(const std::wstring& info) {
     std::lock_guard lock(g_mutex);
+    if (g_cardInfo == info) return;
     g_cardInfo = info;
     ++g_cardVersion;
+}
+
+bool MenuCardInfoEmpty() {
+    std::lock_guard lock(g_mutex);
+    return g_cardInfo.empty();
 }
 
 void MenuSuppressLive(const std::wstring& containing) {

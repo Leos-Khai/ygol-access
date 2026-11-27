@@ -33,8 +33,13 @@ void MenuSpeakCardInfo();
 // (Alt+Up/Down).
 void MenuReadCardChunk(int direction);
 
-// Sets what I reads (the duel's card under the cursor).
+// Sets what I reads (the duel's card under the cursor). Setting the same info again does not invalidate the
+// Alt+Up/Down chunk position.
 void MenuSetCardInfo(const std::wstring& info);
+
+// Whether I has no card to read. Used to refill it when focus moved off a card but the details panel still shows
+// that card; a non-empty buffer (the cursor's card, say) is left alone.
+bool MenuCardInfoEmpty();
 
 // Screen text starting with this (a card details panel opens with the card just announced) is not read as news
 // for a moment.

@@ -289,6 +289,8 @@ static uint32_t g_lastCursorKey = ~0u, g_lastPanelKey = ~0u;  // game thread onl
 // card it said, or the card being summoned is said again after each material.
 static uint32_t g_lastSaidPanelKey = ~0u;
 static std::atomic<int16_t> g_panelId;  // the card the details panel shows
+static int16_t g_panelInfoId;  // game thread: the panel card I's info may be read from
+static bool g_panelInfoAllowed;  // whether that card is known (not a face-down opponent card)
 
 // A card's instance number (unique per duel) from its pile or zone word, as the engine's lookup 0x140044480 reads it.
 static int InstanceOf(uint32_t word) { return (int)((word >> 14) & 1) + (int)((word >> 23) & 0xFF) * 2; }
@@ -512,8 +514,9 @@ static void __fastcall JankenChooseHook(uint8_t* janken) {
 
 // What I reads for a card: name, summary, text.
 static void SetCardInfo(int16_t id) {
-    MenuSetCardInfo(BuildCardInfo(Name(id), CardSummary(id), GameCardText(id)));
-    MenuSuppressLive(Name(id));  // the details panel's own text would repeat it
+    std::wstring name = Name(id);
+    MenuSetCardInfo(BuildCardInfo(name, CardSummary(id), GameCardText(id)));
+    MenuSuppressLive(name);  // the details panel's own text would repeat it
 }
 
 // A located card as the cursor names it: "Polymerization, your hand, 3 of 5", "Face-down monster, the opponent's
@@ -622,15 +625,26 @@ static void __fastcall ShowCardHook(void* widget, const uint8_t* info) {
     int16_t id = *(const int16_t*)(info + 6);
     uint32_t key = (uint32_t)ref << 16 | (uint16_t)id;
     if (id > 0) g_panelId = id;
-    if (key == g_lastPanelKey || id <= 0) return;
-    g_lastPanelKey = key;
     Loc l = Unpack(ref);
     bool located = l.zone <= 17 && g_state;
     bool material = located && IsMaterial(l);  // in a list of an Xyz Monster's materials (Show Card List, detaching)
     bool onField = located && l.zone <= 12 && !material;
     // The panel shows the card's face, so it is known, except a face-down card on the field (the panel shows it to
-    // its owner only).
-    if (!onField || Known(l)) SetCardInfo(id);
+    // its owner only). Refill I's info before the repeat check when focus moved off the card (a list's Close button,
+    // its Sort popup) and cleared g_cardInfo while the panel kept showing the same card. A buffer the cursor filled
+    // is left alone.
+    bool allowed = id > 0 && (!onField || Known(l));
+    if (id > 0) {
+        g_panelInfoId = id;
+        g_panelInfoAllowed = allowed;
+    } else {
+        g_panelInfoId = 0;
+        g_panelInfoAllowed = false;
+    }
+    bool repeat = key == g_lastPanelKey;
+    if (allowed && (!repeat || MenuCardInfoEmpty())) SetCardInfo(id);
+    if (repeat || id <= 0) return;
+    g_lastPanelKey = key;
     // A card on the field is the cursor's or an event's to say (the engine points at what is activated, attacks or
     // is picked as material). Spoken here: cards in lists to pick from (from a pile, the Deck, the Extra Deck) as
     // the player moves through them or as the list opens (anim 56), and cards with no place (a token being made).
@@ -732,6 +746,20 @@ static int ReadListWords(const uint8_t* list, uint32_t* words) {
     }
 }
 
+// A card list's details panel is given a row when the list opens or the row changes, not again after focus moves to
+// its Close button, Sort popup or OK button. So ShowCardHook cannot refill I for a one-card list whose panel keeps
+// showing that card: the game never calls it with that card again. Put the panel's card back here while it is one of
+// the list's visible cards (never a stale card from another screen) and the menu has cleared I's buffer.
+static void RestoreListCardInfo(int n, const uint32_t* words) {
+    if (n <= 0 || g_panelInfoId <= 0 || !g_panelInfoAllowed || !MenuCardInfoEmpty()) return;
+    for (int i = 0; i < n; ++i) {
+        if (IdOf(words[i]) == g_panelInfoId) {
+            SetCardInfo(g_panelInfoId);
+            return;
+        }
+    }
+}
+
 static void CheckListSelection() {
     static uint32_t last[kMaxListCards];  // game thread only
     static int lastCount = -1;
@@ -761,6 +789,7 @@ static void CheckListSelection() {
         Say(pending, false);
         pending.clear();
     }
+    RestoreListCardInfo(n, words);
     lastCount = n;
     lastOpenAt = g_listAt;
     for (int i = 0; i < n; ++i) last[i] = words[i];
