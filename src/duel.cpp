@@ -162,7 +162,7 @@ void DuelSpeakField(int side) {
     }
     for (int i = 0; i < 2; ++i) {
         std::wstring m = ZoneCard(side, Zone(side, 5 + i), true);
-        if (!m.empty()) monsters += L"Extra Monster Zone " + std::to_wstring(i + 1) + L": " + m + L". ";
+        if (!m.empty()) monsters += L"Extra Monster Zone: " + m + L". ";
     }
     std::wstring field = ZoneCard(side, Zone(side, 12), false);
     out += monsters.empty() ? L"No monsters. " : monsters;
@@ -222,6 +222,45 @@ static Loc Unpack(uint32_t ref) { return {(int)(ref & 1), (int)((ref >> 1) & 0x1
 // A monster zone's index above 0 is an Xyz Material under the monster there (0x44, 0x84: zone 2's first and second).
 static bool IsMaterial(Loc l) { return l.zone <= 6 && l.index > 0; }
 
+// The cursor packs both shared Extra Monster Zones on side 0: zone 5 is the screen's left zone and zone 6 the
+// right. The board keeps each side's zones from that side's view, so the opponent's zone 5 is the cursor's zone 6
+// and its zone 6 is the cursor's zone 5. Resolve an Extra Monster Zone to the side whose block holds the card.
+static Loc ResolveCursorZone(Loc l) {
+    if (!g_state || l.side != 0 || (l.zone != 5 && l.zone != 6)) return l;
+    if (IdOf(*(const uint32_t*)Zone(0, l.zone))) return l;
+    int zone = l.zone == 5 ? 6 : 5;
+    return IdOf(*(const uint32_t*)Zone(1, zone)) ? Loc{1, zone, l.index} : l;
+}
+
+// An Extra Monster Zone's screen position: 5 is the left zone and 6 the right. The board keeps each side's zones
+// from that side's view, so the opponent's zone 5 is the screen's right zone.
+static int ScreenZone(Loc l) {
+    if (l.zone != 5 && l.zone != 6) return l.zone;
+    return l.side ? (l.zone == 5 ? 6 : 5) : l.zone;
+}
+
+// The side whose monster is in a screen Extra Monster Zone, or -1 when it is empty.
+static int ExtraZoneOwner(int screenZone) {
+    if (!g_state) return -1;
+    if (IdOf(*(const uint32_t*)Zone(0, screenZone))) return 0;
+    if (IdOf(*(const uint32_t*)Zone(1, screenZone == 5 ? 6 : 5))) return 1;
+    return -1;
+}
+
+// Each player can use one Extra Monster Zone, so while either is in use they are "your Extra Monster Zone" and
+// "the opponent's Extra Monster Zone"; the empty one is the other player's. Both empty: neutral, numbered left to
+// right.
+static std::wstring ExtraZoneName(Loc l) {
+    int screenZone = ScreenZone(l);
+    int owner = ExtraZoneOwner(screenZone);
+    if (owner < 0) {
+        int otherOwner = ExtraZoneOwner(screenZone == 5 ? 6 : 5);
+        if (otherOwner < 0) return L"Extra Monster Zone " + std::to_wstring(screenZone - 4);
+        owner = 1 - otherOwner;
+    }
+    return owner ? L"the opponent's Extra Monster Zone" : L"your Extra Monster Zone";
+}
+
 static const uint8_t* FieldSlot(Loc l) { return l.zone >= 0 && l.zone <= 12 ? Zone(l.side, l.zone) : nullptr; }
 
 static int16_t CardAt(Loc l) {
@@ -253,9 +292,9 @@ static bool InPendulumZone(Loc l) {
 }
 
 static std::wstring Place(Loc l) {
+    if (l.zone == 5 || l.zone == 6) return ExtraZoneName(l);
     if (InPendulumZone(l)) return L"Pendulum Zone " + std::to_wstring(l.zone == 7 ? 1 : 2);
     switch (l.zone) {
-    case 5: case 6: return L"Extra Monster Zone " + std::to_wstring(l.zone - 4);
     case 12: return L"field zone";
     case 13: return L"hand";
     case 14: return L"Extra Deck";
@@ -269,7 +308,10 @@ static std::wstring Place(Loc l) {
 }
 
 // "your monster zone 2", "the opponent's Graveyard"
-static std::wstring Where(Loc l) { return (l.side ? L"the opponent's " : L"your ") + Place(l); }
+static std::wstring Where(Loc l) {
+    if (l.zone == 5 || l.zone == 6) return ExtraZoneName(l);
+    return (l.side ? L"the opponent's " : L"your ") + Place(l);
+}
 
 static std::wstring CardName(Loc l, const wchar_t* hidden = L"a card") {
     int16_t id = CardAt(l);
@@ -432,7 +474,7 @@ static std::wstring MaterialName(int side, int zone, int instance) {
         for (int i = 0, n = CountOf(side, counts[zone - 13]); i < n && i < 120; ++i)
             if (InstanceOf(words[i]) == instance) return CardName(Loc{side, zone, i});
     }
-    return std::wstring(L"A card from ") + (side ? L"the opponent's " : L"your ") + Place(Loc{side, zone, 0});
+    return std::wstring(L"A card from ") + Where(Loc{side, zone, 0});
 }
 
 using DuelAnimFn = int(__fastcall*)(int anim, int a2, int a3, int a4);
@@ -734,7 +776,7 @@ std::wstring DuelCursorText(const std::wstring& prompt) {
         return Name(id) + (atAtk != std::wstring::npos ? L", " + summary.substr(atAtk) : L"");
     }
     if (GetTickCount64() - g_listAt < 2000) return L"";  // a list to pick from is open: the field cursor isn't in use
-    Loc l = Unpack(*g_cursor);
+    Loc l = ResolveCursorZone(Unpack(*g_cursor));
     if (l.zone > 17) return L"";
     int16_t id;
     std::wstring text = CursorText(l, id);
@@ -755,7 +797,7 @@ static void __fastcall CursorMovedHook() {
     // cursor appears at the start right after the key that closed the intro.
     ULONGLONG keyAt = MenuLastGameKeyAt();
     if (!InDuel() || GetTickCount64() - keyAt > 1000 || keyAt < g_duelStartAt) return;
-    Loc l = Unpack(*g_cursor);
+    Loc l = ResolveCursorZone(Unpack(*g_cursor));
     if (l.zone > 17) return;
     int16_t id;
     std::wstring say = CursorText(l, id);
