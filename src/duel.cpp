@@ -363,6 +363,7 @@ struct TargetLink {
     int16_t id;
     int instance;
     bool attack;
+    bool direct;  // an attack with no target card, at the opponent's life points
     std::vector<TargetRef> targets;
 };
 static std::vector<TargetLink> g_targetLinks;  // game thread only
@@ -424,11 +425,15 @@ static bool TargetStillValid(const TargetRef& target) {
 static bool LinkStillValid(const TargetLink& link) { return SameCard(link.source, link.id, link.instance); }
 
 static void AddTargetLink(Loc source, int16_t sourceId, int sourceInstance, Loc target, int16_t targetId,
-                          int targetInstance, bool attack) {
+                          int targetInstance, bool attack, bool direct = false) {
     TargetLink* link = FindTargetLink(source, sourceInstance, attack);
     if (!link) {
-        g_targetLinks.push_back(TargetLink{source, sourceId, sourceInstance, attack, {}});
+        g_targetLinks.push_back(TargetLink{source, sourceId, sourceInstance, attack, direct, {}});
         link = &g_targetLinks.back();
+    }
+    if (direct) {
+        link->direct = true;
+        return;
     }
     for (const TargetRef& existing : link->targets)
         if (existing.where.side == target.side && existing.where.zone == target.zone &&
@@ -437,7 +442,21 @@ static void AddTargetLink(Loc source, int16_t sourceId, int sourceInstance, Loc 
     link->targets.push_back(TargetRef{target, targetId, targetInstance});
 }
 
-// "Targeting X in your monster zone 2, Y in the opponent's Graveyard" for a card under the cursor, or empty.
+// "targeting X in your monster zone 2, Y in the opponent's Graveyard", "attacking X ..." or "attacking
+// directly". Empty when the link has no target the player may know about.
+static std::wstring TargetPhrase(const TargetLink& link) {
+    if (link.direct) return L"attacking directly";
+    std::wstring targets;
+    for (const TargetRef& target : link.targets) {
+        if (!TargetStillValid(target)) continue;
+        std::wstring name = CardName(target.where, target.where.zone <= 6 ? L"a face-down monster" : L"a set card");
+        if (!targets.empty()) targets += L", ";
+        targets += name + L" in " + Where(target.where);
+    }
+    return targets.empty() ? L"" : (link.attack ? L"attacking " : L"targeting ") + targets;
+}
+
+// The target phrase for a card under the cursor, or empty.
 static std::wstring TargetLinksText(Loc l, int instance) {
     std::wstring out;
     for (auto it = g_targetLinks.begin(); it != g_targetLinks.end();) {
@@ -445,22 +464,43 @@ static std::wstring TargetLinksText(Loc l, int instance) {
             it = g_targetLinks.erase(it);
             continue;
         }
-        if (it->source.side == l.side && it->source.zone == l.zone && it->instance == instance) {
-            std::wstring targets;
-            for (const TargetRef& target : it->targets) {
-                if (!TargetStillValid(target)) continue;
-                std::wstring name = CardName(target.where, target.where.zone <= 6 ? L"a face-down monster" : L"a set card");
-                if (!targets.empty()) targets += L", ";
-                targets += name + L" in " + Where(target.where);
-            }
-            if (!targets.empty()) {
+        // Don't announce an arrow from a card whose identity the player can't know (the opponent's face-down card).
+        if (Known(l) && it->source.side == l.side && it->source.zone == l.zone && it->instance == instance) {
+            std::wstring phrase = TargetPhrase(*it);
+            if (!phrase.empty()) {
                 if (!out.empty()) out += L". ";
-                out += (it->attack ? L"attacking " : L"targeting ") + targets;
+                out += phrase;
             }
         }
         ++it;
     }
     return out;
+}
+
+void DuelSpeakTargets() {
+    if (!InDuel()) return Say(L"Not in a duel", true);
+    std::wstring out;
+    int count = 0;
+    for (auto it = g_targetLinks.begin(); it != g_targetLinks.end();) {
+        if (!LinkStillValid(*it)) {
+            it = g_targetLinks.erase(it);
+            continue;
+        }
+        if (!Known(it->source)) {
+            ++it;
+            continue;
+        }
+        std::wstring phrase = TargetPhrase(*it);
+        if (!phrase.empty()) {
+            ++count;
+            if (!out.empty()) out += L". ";
+            out += CardName(it->source, L"a face-down card") + L" is " + phrase;
+        }
+        ++it;
+    }
+    if (count == 0) return Say(L"No target arrows", true);
+    if (count == 1) return Say(out, true);
+    Say(std::to_wstring(count) + L" target links. " + out, true);
 }
 
 // A material's name from (side, zone, instance): a field zone holds one card; in the hand or a pile, the card with
@@ -651,11 +691,18 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
             Loc attacker{a2 & 0xFF & 1, (a2 >> 8) & 0xFF, 0}, target{a3 & 1, a4, 0};
             say = CardName(attacker, L"A monster") + L" in " + Where(attacker) +
                   (a4 >= 7 ? std::wstring(L" attacks directly") : L" attacks " + CardName(target, L"a face-down monster") + L" in " + Where(target));
-            if (a4 >= 0 && a4 < 7 && FieldSlot(attacker) && FieldSlot(target)) {
-                uint32_t attackerWord = WordAt(attacker), targetWord = WordAt(target);
-                if (IdOf(attackerWord) && IdOf(targetWord))
-                    AddTargetLink(attacker, IdOf(attackerWord), InstanceOf(attackerWord), target, IdOf(targetWord),
-                                  InstanceOf(targetWord), true);
+            if (FieldSlot(attacker)) {
+                uint32_t attackerWord = WordAt(attacker);
+                if (IdOf(attackerWord)) {
+                    if (a4 >= 7) {
+                        AddTargetLink(attacker, IdOf(attackerWord), InstanceOf(attackerWord), Loc{}, 0, 0, true, true);
+                    } else if (a4 < 7 && FieldSlot(target)) {
+                        uint32_t targetWord = WordAt(target);
+                        if (IdOf(targetWord))
+                            AddTargetLink(attacker, IdOf(attackerWord), InstanceOf(attackerWord), target, IdOf(targetWord),
+                                          InstanceOf(targetWord), true);
+                    }
+                }
             }
         }
         break;
