@@ -41,7 +41,8 @@ constexpr uint32_t kElementShown = 0x8;
 constexpr size_t kHelpDescriptionOffset = 0x58;
 // RIX::widget_Card: +0x100 card id (int16, -1 = none); +0x104 copies owned in the Trunk, +0x108 copies in this
 // deck, +0x10C display mode (1 = deck editor). The deck editor draws an unowned symbol when the deck has more
-// copies than the Trunk, and a forbidden symbol (bin\pd_limits.bin).
+// copies than the Trunk, and a forbidden symbol (bin\pd_limits.bin). The shortfall is spoken as "2/3 owned"
+// (Trunk copies / deck copies).
 constexpr size_t kCardIdOffset = 0x100;
 constexpr size_t kCardOwnedOffset = 0x104;
 constexpr size_t kCardDeckCountOffset = 0x108;
@@ -666,7 +667,8 @@ static void MakeCardFocus(const uint8_t* widget, Focus& focus) {
     if (*(const int*)(widget + kCardModeOffset) == kDeckEditorCardMode) {
         int owned = *(const int*)(widget + kCardOwnedOffset);
         int inDeck = *(const int*)(widget + kCardDeckCountOffset);
-        if (owned >= 0 && inDeck > owned) status = L"unowned";
+        if (owned >= 0 && inDeck > owned)
+            status = std::to_wstring(owned) + L"/" + std::to_wstring(inDeck) + L" owned";
         if (IsForbiddenCard(id)) status += (status.empty() ? L"" : L", ") + std::wstring(L"forbidden");
     }
     if (!status.empty()) card.push_back({nullptr, status});
