@@ -107,10 +107,14 @@ using EffectiveRaceFn = int(__fastcall*)(unsigned, int, int);
 using EffectiveLevelFn = int(__fastcall*)(unsigned, int, int);
 using AttributeMaskFn = unsigned(__fastcall*)(unsigned, int);
 using CardCodeAtZoneFn = uint16_t(__fastcall*)(int, int);
+using CardLevelInHandFn = int(__fastcall*)(unsigned, int);
+using ProxyCardIdFn = int(__fastcall*)(int);
 static EffectiveRaceFn g_effectiveRace;
 static EffectiveLevelFn g_effectiveLevel;
 static AttributeMaskFn g_attributeMask;
 static CardCodeAtZoneFn g_cardCodeAtZone;
+static CardLevelInHandFn g_cardLevelInHand;
+static ProxyCardIdFn g_proxyCardId;
 
 struct FieldValues {
     unsigned attributeMask = 0;
@@ -128,6 +132,26 @@ static bool EffectiveValues(int side, int zone, FieldValues& out) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
+    }
+}
+
+// The game's Level for a card in hand, including markers such as Domain of the True Monarchs' -2.
+static int HandLevel(int side, int index) {
+    if (!g_cardLevelInHand) return 0;
+    __try {
+        return g_cardLevelInHand((unsigned)side, index);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// The id a card is treated as in the Graveyard (Harpie Queen -> Harpie Lady, the Cyber Dragon variants, ...).
+static int ProxyCardId(int16_t id) {
+    if (!g_proxyCardId) return 0;
+    __try {
+        return g_proxyCardId(id);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
     }
 }
 
@@ -842,25 +866,39 @@ static void __fastcall JankenChooseHook(uint8_t* janken) {
 static void SetCardInfo(int16_t id, const Loc* where = nullptr) {
     std::wstring printedName = Name(id);
     std::wstring name = printedName;
-    std::wstring summary = CardSummary(id);
-    const uint8_t* slot = where ? FieldSlot(*where) : nullptr;
-    if (slot && where->zone <= 6 && !IsMaterial(*where) && Known(*where) && !FaceDown(slot)) {
-        CardCurrentValues current;
-        if (int atk, def; CurrentStats(where->side, where->zone, atk, def)) {
-            current.atk = atk;
-            current.def = def;
-        }
-        if (FieldValues values; EffectiveValues(where->side, where->zone, values)) {
-            current.attributeMask = values.attributeMask;
-            current.type = values.type;
-            current.level = values.level;
-            if (values.code > 0) {
-                std::wstring changed = GameCardName((int16_t)values.code);
+    CardCurrentValues current;
+    bool hasCurrent = false;
+    if (where) {
+        const uint8_t* slot = FieldSlot(*where);
+        if (slot && where->zone <= 6 && !IsMaterial(*where) && Known(*where) && !FaceDown(slot)) {
+            if (int atk, def; CurrentStats(where->side, where->zone, atk, def)) {
+                current.atk = atk;
+                current.def = def;
+                hasCurrent = true;
+            }
+            if (FieldValues values; EffectiveValues(where->side, where->zone, values)) {
+                current.attributeMask = values.attributeMask;
+                current.type = values.type;
+                current.level = values.level;
+                hasCurrent = true;
+                if (values.code > 0) {
+                    std::wstring changed = GameCardName((int16_t)values.code);
+                    if (!changed.empty() && changed != printedName) name = changed + L" (original " + printedName + L")";
+                }
+            }
+        } else if (where->zone == 13 && Known(*where)) {  // hand: Level markers apply there too
+            if (int level = HandLevel(where->side, InstanceOf(WordAt(*where))); level > 0) {
+                current.level = level;
+                hasCurrent = true;
+            }
+        } else if (where->zone == 16) {  // Graveyard: the game's name proxies (Harpie Queen -> Harpie Lady)
+            if (int proxy = ProxyCardId(id); proxy > 0) {
+                std::wstring changed = GameCardName((int16_t)proxy);
                 if (!changed.empty() && changed != printedName) name = changed + L" (original " + printedName + L")";
             }
         }
-        summary = CardSummary(id, current);
     }
+    std::wstring summary = hasCurrent ? CardSummary(id, current) : CardSummary(id);
     MenuSetCardInfo(BuildCardInfo(name, summary, GameCardText(id)));
     MenuSuppressLive(printedName);  // the details panel's own text would repeat it
 }
@@ -1204,6 +1242,12 @@ bool DuelHooksInstall() {
             "89 54 24 10 89 4C 24 08 53 41 54 41 55 41 56 41 57 48 83 EC 30 8B C1 4C 63 FA 83 E0 01 4C 8D 2D ?? ?? ?? "
             "?? 4C 69 C8 94 0D 00 00 4F 8D 04 7F"))
         g_cardCodeAtZone = (CardCodeAtZoneFn)fn;
+    if (uint8_t* fn = FindInGame("Get_CardLevelInHand",
+            "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 54 41 56 48 83 EC 20 48 63 EA 4C 8D 25"))
+        g_cardLevelInHand = (CardLevelInHandFn)fn;
+    if (uint8_t* fn = FindInGame("Get_ProxyCardId",
+            "81 F9 E0 31 00 00 0F 8F D4 00 00 00 0F 84 C8 00 00 00 81 F9 F8 2B 00 00"))
+        g_proxyCardId = (ProxyCardIdFn)fn;
     if (void** vt = FindVTable(".?AVExGameDuel@@");
         vt && MH_CreateHook(vt[5], (void*)&DuelDispatchHook, (void**)&g_duelDispatch) == MH_OK)
         MH_EnableHook(vt[5]);
