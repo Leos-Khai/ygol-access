@@ -216,6 +216,31 @@ std::vector<RowText> TextOnRow(float y) {
     return out;
 }
 
+std::wstring TextUnderLabel(std::wstring_view label, float maxDistance) {
+    std::lock_guard lock(g_mutex);
+    ULONGLONG now = GetTickCount64();
+    std::wstring wanted = CleanForSpeech(label);
+    const Drawn* value = nullptr;
+    float nearest = maxDistance;
+    ULONGLONG labelAt = 0;
+    for (const auto& [labelLayer, labelText] : g_drawn) {
+        if (labelText.text.empty() || now - labelText.lastDrawn > kOnScreenMs || CleanForSpeech(labelText.text) != wanted) continue;
+        for (const auto& [layer, d] : g_drawn) {
+            if (&d == &labelText || d.text.empty() || now - d.lastDrawn > kOnScreenMs) continue;
+            if (std::abs(d.x - labelText.x) > 0.02f) continue;
+            float below = labelText.y - d.y;
+            if (below <= 0 || below > maxDistance) continue;
+            // Two labels can share a name (the "User Deck" heading and the panel's field): the one with a value.
+            if (labelText.lastDrawn > labelAt || (labelText.lastDrawn == labelAt && below < nearest)) {
+                value = &d;
+                nearest = below;
+                labelAt = labelText.lastDrawn;
+            }
+        }
+    }
+    return value ? CleanForSpeech(value->text) : L"";
+}
+
 // Other drawables (sprites, card pictures, frames) carry no text, but whether they were drawn tells a shown widget
 // from a hidden one. Each class's draw (vtable slot 1) gets its own detour so it can call its own original.
 static constexpr const char* kDrawableClasses[] = {".?AVTLayerAnimoo@DFX@@", ".?AVTLayerCustom@DFX@@", ".?AVTLayerFrame@DFX@@",

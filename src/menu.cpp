@@ -197,6 +197,13 @@ static bool Contains(std::wstring_view haystack, std::wstring_view needle) {
     return !n.empty() && Normalize(haystack).find(n) != std::wstring::npos;
 }
 
+// A deck's name in the list ("#4: Monarchs") and in the details panel beside it ("Monarchs").
+static bool SameDeckName(std::wstring_view listed, std::wstring_view panel) {
+    if (size_t colon = listed.find(L": "); listed.starts_with(L"#") && colon != std::wstring_view::npos)
+        listed.remove_prefix(colon + 2);
+    return Normalize(listed) == Normalize(panel);
+}
+
 static Focus WidgetFocus(const uint8_t* widget) {
     std::vector<const void*> layers;
     Focus focus{{}, {}, GetTickCount64()};
@@ -505,6 +512,19 @@ static void AnnouncerThread() {
             for (const Focus& f : g_items) {
                 std::wstring text = VisibleText(f);
                 if (f.cls && strstr(f.cls, "widget_PackWrapper")) text = LabelPackCounts(text);
+                if (!text.empty()) {
+                    // The deck select and Deck Recipes lists show the focused deck's details in a panel beside the
+                    // list, with the duelist under an "Owner" label. A scrolled list reuses its row labels instead
+                    // of moving focus, so match the row's name to the panel's: the panel is filled in a frame after
+                    // the row changes, and this runs once the item is ready to speak.
+                    std::wstring owner = TextUnderLabel(L"Owner", 0.05f);
+                    if (!owner.empty()) {
+                        std::wstring panel = TextUnderLabel(L"Deck Name", 0.05f);
+                        if (panel.empty()) panel = TextUnderLabel(L"User Deck", 0.05f);
+                        if (!panel.empty() && SameDeckName(text, panel))
+                            text += L", Owner: " + owner;
+                    }
+                }
                 if (f.startedEmpty && now < f.at + kLabelFillMs && !text.empty() && !othersHaveText) {
                     undecided = true;  // the only text is labels still being filled in: give the rest time to arrive
                 } else if (!text.empty()) {
