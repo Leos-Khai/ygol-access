@@ -100,6 +100,37 @@ static bool CurrentStats(int side, int zone, int& atk, int& def) {
     }
 }
 
+// The engine's current Type, Level/Rank/Link rating, Attribute and name of a face-up field card: the same values
+// its own Type/Level/name tests use, with continuous effects applied (Get_EffectiveRace, Get_EffectiveLevel,
+// Get_AttributeMask, Get_CardCodeAtZone).
+using EffectiveRaceFn = int(__fastcall*)(unsigned, int, int);
+using EffectiveLevelFn = int(__fastcall*)(unsigned, int, int);
+using AttributeMaskFn = unsigned(__fastcall*)(unsigned, int);
+using CardCodeAtZoneFn = uint16_t(__fastcall*)(int, int);
+static EffectiveRaceFn g_effectiveRace;
+static EffectiveLevelFn g_effectiveLevel;
+static AttributeMaskFn g_attributeMask;
+static CardCodeAtZoneFn g_cardCodeAtZone;
+
+struct FieldValues {
+    unsigned attributeMask = 0;
+    int type = -1;
+    int level = -1;
+    uint16_t code = 0;
+};
+static bool EffectiveValues(int side, int zone, FieldValues& out) {
+    if (!g_effectiveRace || !g_effectiveLevel || !g_attributeMask || !g_cardCodeAtZone) return false;
+    __try {
+        out.attributeMask = g_attributeMask((unsigned)side, zone);
+        if (int type = g_effectiveRace((unsigned)side, zone, -2) & 0xFF; type > 0) out.type = type;
+        if (int level = g_effectiveLevel((unsigned)side, zone, 0); level > 0) out.level = level;
+        out.code = g_cardCodeAtZone(side, zone);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 // "ATK 2300 (original 1800), DEF 300" for a monster on the field; the printed stats when the engine can't say.
 // Link monsters have no DEF.
 static std::wstring Stats(int side, int zone, int16_t id) {
@@ -806,11 +837,32 @@ static void __fastcall JankenChooseHook(uint8_t* janken) {
     if (hand >= 0 && hand < 3) Say(kHands[hand], true);
 }
 
-// What I reads for a card: name, summary, text.
-static void SetCardInfo(int16_t id) {
-    std::wstring name = Name(id);
-    MenuSetCardInfo(BuildCardInfo(name, CardSummary(id), GameCardText(id)));
-    MenuSuppressLive(name);  // the details panel's own text would repeat it
+// What I reads for a card: name, summary, text. A face-up monster on the field uses the engine's current values
+// first and says the printed value after each one that changed.
+static void SetCardInfo(int16_t id, const Loc* where = nullptr) {
+    std::wstring printedName = Name(id);
+    std::wstring name = printedName;
+    std::wstring summary = CardSummary(id);
+    const uint8_t* slot = where ? FieldSlot(*where) : nullptr;
+    if (slot && where->zone <= 6 && !IsMaterial(*where) && Known(*where) && !FaceDown(slot)) {
+        CardCurrentValues current;
+        if (int atk, def; CurrentStats(where->side, where->zone, atk, def)) {
+            current.atk = atk;
+            current.def = def;
+        }
+        if (FieldValues values; EffectiveValues(where->side, where->zone, values)) {
+            current.attributeMask = values.attributeMask;
+            current.type = values.type;
+            current.level = values.level;
+            if (values.code > 0) {
+                std::wstring changed = GameCardName((int16_t)values.code);
+                if (!changed.empty() && changed != printedName) name = changed + L" (original " + printedName + L")";
+            }
+        }
+        summary = CardSummary(id, current);
+    }
+    MenuSetCardInfo(BuildCardInfo(name, summary, GameCardText(id)));
+    MenuSuppressLive(printedName);  // the details panel's own text would repeat it
 }
 
 // A located card as the cursor names it: "Polymerization, your hand, 3 of 5", "Face-down monster, the opponent's
@@ -907,7 +959,7 @@ static void __fastcall CursorMovedHook() {
     uint32_t key = (uint32_t)*g_cursor << 16 | (uint16_t)id;
     if (key == g_lastCursorKey) return;
     g_lastCursorKey = key;
-    if (id && Known(l)) SetCardInfo(id);
+    if (id && Known(l)) SetCardInfo(id, &l);
     Say(say, true);
 }
 
@@ -940,7 +992,7 @@ static void __fastcall ShowCardHook(void* widget, const uint8_t* info) {
         g_panelInfoAllowed = false;
     }
     bool repeat = key == g_lastPanelKey;
-    if (allowed && (!repeat || MenuCardInfoEmpty())) SetCardInfo(id);
+    if (allowed && (!repeat || MenuCardInfoEmpty())) SetCardInfo(id, located ? &l : nullptr);
     if (repeat || id <= 0) return;
     g_lastPanelKey = key;
     // A card on the field is the cursor's or an event's to say (the engine points at what is activated, attacks or
@@ -1136,6 +1188,22 @@ bool DuelHooksInstall() {
             "48 83 EC 68 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 58 45 33 C9 C7 44 24 20 00 00 00 00 4C 8D 44 24 30 "
             "E8 ?? ?? ?? ?? 8B 44 24 34"))
         g_calcStats = (CalcStatsFn)(get + 0x23 + 5 + *(const int32_t*)(get + 0x24));  // its call
+    if (uint8_t* fn = FindInGame("Get_EffectiveRace",
+            "40 53 55 56 57 41 54 41 55 41 57 48 81 EC 90 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 80 00 00 "
+            "00 8B C1 4C 63 E2 83 E0 01 44 89 44 24"))
+        g_effectiveRace = (EffectiveRaceFn)fn;
+    if (uint8_t* fn = FindInGame("Get_EffectiveLevel",
+            "4C 8B DC 49 89 5B 18 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 10 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 "
+            "48 89 84 24 08 01 00 00 8B C1 4C 63 FA"))
+        g_effectiveLevel = (EffectiveLevelFn)fn;
+    if (uint8_t* fn = FindInGame("Get_AttributeMask",
+            "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 30 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 28 48 63 F2 4C 8D "
+            "44 24 20 8B D6 8B F9"))
+        g_attributeMask = (AttributeMaskFn)fn;
+    if (uint8_t* fn = FindInGame("Get_CardCodeAtZone",
+            "89 54 24 10 89 4C 24 08 53 41 54 41 55 41 56 41 57 48 83 EC 30 8B C1 4C 63 FA 83 E0 01 4C 8D 2D ?? ?? ?? "
+            "?? 4C 69 C8 94 0D 00 00 4F 8D 04 7F"))
+        g_cardCodeAtZone = (CardCodeAtZoneFn)fn;
     if (void** vt = FindVTable(".?AVExGameDuel@@");
         vt && MH_CreateHook(vt[5], (void*)&DuelDispatchHook, (void**)&g_duelDispatch) == MH_OK)
         MH_EnableHook(vt[5]);
