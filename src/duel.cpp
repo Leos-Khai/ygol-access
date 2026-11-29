@@ -25,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "cards.h"
@@ -388,6 +389,10 @@ static uint32_t g_lastSaidPanelKey = ~0u;
 static std::atomic<int16_t> g_panelId;  // the card the details panel shows
 static int16_t g_panelInfoId;  // game thread: the panel card I's info may be read from
 static bool g_panelInfoAllowed;  // whether that card is known (not a face-down opponent card)
+// The card and place I's info is for: a counter change there refreshes I's buffer in place.
+static int16_t g_infoId;
+static bool g_infoLocated;
+static Loc g_infoWhere;
 
 // A card's instance number (unique per duel) from its pile or zone word, as the engine's lookup 0x140044480 reads it.
 static int InstanceOf(uint32_t word) { return (int)((word >> 14) & 1) + (int)((word >> 23) & 0xFF) * 2; }
@@ -399,6 +404,22 @@ static uint32_t WordAt(Loc l) {
                   l.zone == 16 ? kGraveyard : l.zone == 17 ? kBanished : 0;
     if (!pile || l.index < 0 || l.index >= 120) return 0;
     return ((const uint32_t*)(Block(l.side) + pile))[l.index];
+}
+
+// Counters on field cards, from CounterChange (animation 38: side | zone << 8, new count, instance). Keyed by
+// zone: the instance proves the count still belongs to the card there, and a move out of the zone clears it.
+struct CounterState {
+    int instance;
+    int count;
+};
+static std::unordered_map<int, CounterState> g_counters;  // game thread only
+static int ZoneKey(int side, int zone) { return (side & 1) * 13 + zone; }
+
+static int CounterCount(Loc l) {
+    if (!g_state || l.zone < 0 || l.zone > 12 || IsMaterial(l) || !Known(l)) return 0;
+    auto it = g_counters.find(ZoneKey(l.side, l.zone));
+    if (it == g_counters.end()) return 0;
+    return InstanceOf(WordAt(l)) == it->second.instance ? it->second.count : 0;
 }
 
 // ---- Target arrows ---------------------------------------------------------------------------------------
@@ -591,6 +612,7 @@ struct PendingPosition {
 static std::vector<PendingPosition> g_pendingPositions;  // game thread only
 constexpr ULONGLONG kPositionDelayMs = 500;
 static void FlushPendingPositions();
+static void RefreshCardInfoForCounter(Loc l, int instance);
 
 static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
     if (anim != 4) Log("duel anim %d (%d, 0x%X, 0x%X, 0x%X)", anim, a2, (unsigned)a2, (unsigned)a3, (unsigned)a4);
@@ -604,6 +626,9 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         g_chainBuilding = false;
         g_targetLinks.clear();
         g_pendingPositions.clear();
+        g_counters.clear();
+        g_infoId = 0;
+        g_infoLocated = false;
         say = L"Duel start";
         break;
     case 2:  // DuelEnd: 1 local won, 2 other won, 3 draw
@@ -612,6 +637,9 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         g_chainBuilding = false;
         g_targetLinks.clear();
         g_pendingPositions.clear();
+        g_counters.clear();
+        g_infoId = 0;
+        g_infoLocated = false;
         break;
     case 10:  // AttackReset
     case 13:  // Battle
@@ -632,8 +660,16 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         break;
     }
     case 26: {  // CardMove: card | kind << 16, from, to
-        if (!g_dealt) break;  // the opening hands are dealt before "Duel start"
         Loc from = Unpack((uint32_t)a3), to = Unpack((uint32_t)a4);
+        // Counters stay on a card that moves to another field zone and are gone when it leaves the field.
+        if (from.zone <= 12 && !IsMaterial(from)) {
+            if (auto counter = g_counters.find(ZoneKey(from.side, from.zone)); counter != g_counters.end()) {
+                CounterState state = counter->second;
+                g_counters.erase(counter);
+                if (to.zone <= 12 && !IsMaterial(to)) g_counters[ZoneKey(to.side, to.zone)] = state;
+            }
+        }
+        if (!g_dealt) break;  // the opening hands are dealt before "Duel start"
         if (from.zone == 15 && to.zone == 13 && (a2 >> 16) == 9) {  // a draw (kind 9; 0xB is an effect's search)
             say = to.side ? L"Opponent draws a card" : L"You draw " + CardName(to);
         } else if (from.zone == 15 && to.zone == 13) {  // added by an effect: the card is shown to both players
@@ -677,6 +713,11 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         break;
     case 38: {  // CounterChange: side | zone << 8, count, instance
         Loc l{a2 & 1, (a2 >> 8) & 0xFF, 0};
+        if (l.zone <= 12) {
+            if (a3 > 0 && a4 > 0) g_counters[ZoneKey(l.side, l.zone)] = {(int)a4, a3};
+            else g_counters.erase(ZoneKey(l.side, l.zone));
+            if (a4 > 0) RefreshCardInfoForCounter(l, (int)a4);
+        }
         say = CardName(l) + L" in " + Where(l) + L" now has " + std::to_wstring(a3) + (a3 == 1 ? L" counter" : L" counters");
         break;
     }
@@ -898,9 +939,24 @@ static void SetCardInfo(int16_t id, const Loc* where = nullptr) {
             }
         }
     }
+    std::wstring infoName = name;
+    if (where && where->zone <= 12)
+        if (int counters = CounterCount(*where); counters > 0)
+            infoName += L", " + std::to_wstring(counters) + (counters == 1 ? L" counter" : L" counters");
     std::wstring summary = hasCurrent ? CardSummary(id, current) : CardSummary(id);
-    MenuSetCardInfo(BuildCardInfo(name, summary, GameCardText(id)));
+    MenuSetCardInfo(BuildCardInfo(infoName, summary, GameCardText(id)));
     MenuSuppressLive(printedName);  // the details panel's own text would repeat it
+    g_infoId = id;
+    g_infoLocated = where != nullptr;
+    if (where) g_infoWhere = *where;
+}
+
+// A counter change on the field card I's info is for refreshes that info in place (the gain is said separately).
+static void RefreshCardInfoForCounter(Loc l, int instance) {
+    if (!g_infoLocated || g_infoId <= 0 || g_infoWhere.zone > 12 || IsMaterial(g_infoWhere) || MenuCardInfoEmpty()) return;
+    if (g_infoWhere.side != l.side || g_infoWhere.zone != l.zone) return;
+    if (InstanceOf(WordAt(g_infoWhere)) != instance) return;
+    SetCardInfo(g_infoId, &g_infoWhere);
 }
 
 // A located card as the cursor names it: "Polymerization, your hand, 3 of 5", "Face-down monster, the opponent's
@@ -911,6 +967,8 @@ static std::wstring DescribeCard(Loc l, int16_t id) {
         return std::wstring(l.zone < 5 ? L"Face-down monster" : L"Set card") + L", " + Where(l);
     }
     std::wstring say = Name(id);
+    if (int counters = CounterCount(l); counters > 0)
+        say += L", " + std::to_wstring(counters) + (counters == 1 ? L" counter" : L" counters");
     if (const uint8_t* slot = FieldSlot(l)) {
         if (l.zone <= 6) say += std::wstring(L", ") + PositionName(slot);
         else if (FaceDown(slot)) say += L", set";
