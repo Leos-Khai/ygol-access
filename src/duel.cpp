@@ -520,8 +520,26 @@ static std::wstring MaterialName(int side, int zone, int instance) {
 using DuelAnimFn = int(__fastcall*)(int anim, int a2, int a3, int a4);
 static DuelAnimFn g_duelAnim;
 
+// A battle position change (animation 28, a3 0) is announced after the engine has applied it. At delivery the zone
+// record still holds the old face and position; it is written ~0.35 s later, with the animation (measured 0.34-0.36 s
+// for manual changes, effect changes, flip summons and face-down changes). The name is taken at delivery, while the
+// card is still known; the position is read from the record, as soon as it changes (or after kPositionDelayMs for the
+// preview flip-back, whose record is already final). a3 1 (flipped face-up) is said at delivery.
+struct PendingPosition {
+    const uint8_t* slot;
+    uint32_t word;  // the zone's card at delivery: a different one there now means this announcement is stale
+    bool wasFaceDown;
+    bool wasDefense;
+    ULONGLONG dueAt;
+    std::wstring card;  // "X in your monster zone 2"
+};
+static std::vector<PendingPosition> g_pendingPositions;  // game thread only
+constexpr ULONGLONG kPositionDelayMs = 500;
+static void FlushPendingPositions();
+
 static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
     if (anim != 4) Log("duel anim %d (%d, 0x%X, 0x%X, 0x%X)", anim, a2, (unsigned)a2, (unsigned)a3, (unsigned)a4);
+    FlushPendingPositions();  // a finished position change is said before this animation's own event
     std::wstring say;
     switch (anim) {
     case 1:  // DuelStart
@@ -530,6 +548,7 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         g_turn = 0;
         g_chainBuilding = false;
         g_targetLinks.clear();
+        g_pendingPositions.clear();
         say = L"Duel start";
         break;
     case 2:  // DuelEnd: 1 local won, 2 other won, 3 draw
@@ -537,6 +556,7 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         g_inDuel = g_dealt = false;
         g_chainBuilding = false;
         g_targetLinks.clear();
+        g_pendingPositions.clear();
         break;
     case 10:  // AttackReset
     case 13:  // Battle
@@ -641,15 +661,21 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
     case 21:  // DeckShuffle: side
         say = (a2 & 1) ? L"Opponent's Deck is shuffled" : L"Your Deck is shuffled";
         break;
-    case 28: {  // Face or position change: card, a3 (Arefu calls it CardReturn; seen for Kunai with Chain turning an
-                // attacker to defense and for set cards flipping to be activated). The record already has the result.
-        // a3 1: flipped face-up (the record still says face-down; spell/trap flips are followed by their activation);
-        // 0: battle position changed (the record has the new one).
+    case 28: {  // Face or position change: card, a3 (Arefu calls it CardReturn; seen for flips, flip summons,
+                // manual and effect battle position changes, and face-down changes).
+        // a3 1: flipped face-up (the record still says face-down; spell/trap flips are followed by their activation):
+        // said now. a3 0: the record still holds the old face and/or position and is written ~0.35 s later, with the
+        // animation, so the position is said then (FlushPendingPositions), not here.
         Loc l = Unpack((uint32_t)a2);
         const uint8_t* slot = FieldSlot(l);
         if (!slot || l.zone > 6) break;
-        if (a3 == 1) say = Name(CardAt(l)) + L" in " + Where(l) + L" is flipped face-up";
-        else say = CardName(l, L"A face-down monster") + L" in " + Where(l) + L" is now in " + PositionName(slot) + L" position";
+        if (a3 == 1) {
+            say = Name(CardAt(l)) + L" in " + Where(l) + L" is flipped face-up";
+            break;
+        }
+        g_pendingPositions.push_back({slot, *(const uint32_t*)slot, FaceDown(slot), (slot[6] & 1) != 0,
+                                      GetTickCount64() + kPositionDelayMs,
+                                      CardName(l, L"A face-down monster") + L" in " + Where(l)});
         break;
     }
     case 15:  // LP_Set: side, LP (8000 at the start; also when a tutorial sets the duel up again)
@@ -730,6 +756,36 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         Speak(ToUtf8(say).c_str(), false);  // queued: events follow each other
     }
     return result;
+}
+
+// Says the pending battle position changes once the engine has written the new record. Called before each animation
+// and every duel frame: the record is only written once the animation finishes, so it cannot be read at delivery.
+// The delay is a fallback for the preview flip-back, whose record is already final and never changes.
+static void FlushPendingPositions() {
+    if (g_pendingPositions.empty()) return;
+    ULONGLONG now = GetTickCount64();
+    for (size_t i = 0; i < g_pendingPositions.size();) {
+        const PendingPosition& p = g_pendingPositions[i];
+        if (*(const uint32_t*)p.slot != p.word) {  // the card left the zone: the change is not this announcement's
+            g_pendingPositions.erase(g_pendingPositions.begin() + i);
+            continue;
+        }
+        bool defense = (p.slot[6] & 1) != 0;
+        bool written = defense != p.wasDefense || FaceDown(p.slot) != p.wasFaceDown;
+        if (!written && now < p.dueAt) {
+            ++i;
+            continue;
+        }
+        std::wstring text = p.card;
+        if (p.wasFaceDown && !FaceDown(p.slot))  // a flip summon: the card is face-up now
+            text += L" is flipped face-up";
+        else
+            text += std::wstring(L" is now in ") + PositionName(p.slot) + L" position";
+        Log("duel say: %s", ToUtf8(text).c_str());
+        MenuSpokeElsewhere(text);
+        Speak(ToUtf8(text).c_str(), false);
+        g_pendingPositions.erase(g_pendingPositions.begin() + i);
+    }
 }
 
 // Rock-paper-scissors (YGO_FRONT::Janken): the hands are pictures. Each player has a 0x24-byte record at
@@ -1071,6 +1127,7 @@ static void __fastcall DuelDispatchHook(void* game, double dt) {
     g_duelFrameAt = GetTickCount64();
     g_duelDispatch(game, dt);
     CheckListSelection();
+    FlushPendingPositions();
 }
 
 
