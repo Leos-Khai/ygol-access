@@ -7,7 +7,8 @@
 // Board: Duel::PlayerState (0x143497C40), one 0xD94-byte block per side. Block +0: LP XOR a 16-bit key
 // (0x143330280). +0x0C: counts of hand, deck, graveyard, Extra Deck, banished. +0x4C: the 13 field zones in zone
 // order (5 monster, 2 Extra Monster, 5 spell/trap, field), 24 bytes each: +0 card id in the low 14 bits, +6 bit 0
-// defense position, +7 bit 0 face-up (0: set / face-down).
+// defense position, +7 bit 0 face-up (0: set / face-down), +0xC the common counter count (word). Counter types
+// listed in the game's table (Guard Counters, ...) are counted by 0x140046950.
 // +0x19C hand, +0x55C Extra Deck, +0x7B4 graveyard, +0xA0C banished: card ids in the low 14 bits of dwords.
 // Base +0x3774: turn player; +0x3788: phase (0-5).
 #include "duel.h"
@@ -25,7 +26,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 #include "cards.h"
@@ -36,7 +36,11 @@
 #include "speech.h"
 #include "text.h"
 
-constexpr size_t kBlockSize = 0xD94, kCounts = 0x0C, kZones = 0x4C, kZoneSize = 0x18;
+constexpr size_t kBlockSize = 0xD94, kCounts = 0x0C, kZones = 0x4C, kZoneSize = 0x18, kZoneCounters = 0x0C;
+constexpr size_t kZoneCounterList = 0x08;  // first entry of a card's listed-counter chain (0 = none)
+// Counter types from 0x2E up are tracked per card in the game's counter list (Guard Counters, ...). The game's
+// lookup 0x140046950 takes the type and returns that card's count.
+constexpr int kFirstListedCounter = 0x2E, kLastListedCounter = 0x3E;
 constexpr size_t kHand = 0x19C, kDeck = 0x37C, kExtraDeck = 0x55C, kGraveyard = 0x7B4, kBanished = 0xA0C;
 constexpr size_t kTurnPlayer = 0x3774, kPhase = 0x3788;
 enum Count { kHandCount, kDeckCount, kGraveyardCount, kExtraCount, kBanishedCount };
@@ -88,6 +92,8 @@ static const uint8_t* Zone(int side, int zone) { return Block(side) + kZones + z
 // 40-byte block, +4 ATK, +8 DEF. Found through Get_EffectiveAtk (0x140039B30), which calls it.
 using CalcStatsFn = void(__fastcall*)(int player, int zone, void* out, int a4, int a5);
 static CalcStatsFn g_calcStats;
+using ZoneCounterFn = int(__fastcall*)(unsigned side, int zone, int type);
+static ZoneCounterFn g_zoneCounter;  // 0x140046950: a card's count for one counter type
 static bool CurrentStats(int side, int zone, int& atk, int& def) {
     if (!g_calcStats) return false;
     __try {
@@ -391,6 +397,8 @@ static int16_t g_panelInfoId;  // game thread: the panel card I's info may be re
 static bool g_panelInfoAllowed;  // whether that card is known (not a face-down opponent card)
 // The card and place I's info is for: a counter change there refreshes I's buffer in place.
 static int16_t g_infoId;
+static int g_infoInstance;
+static int g_infoCounters;  // the count when I's info was built
 static bool g_infoLocated;
 static Loc g_infoWhere;
 
@@ -406,20 +414,23 @@ static uint32_t WordAt(Loc l) {
     return ((const uint32_t*)(Block(l.side) + pile))[l.index];
 }
 
-// Counters on field cards, from CounterChange (animation 38: side | zone << 8, new count, instance). Keyed by
-// zone: the instance proves the count still belongs to the card there, and a move out of the zone clears it.
-struct CounterState {
-    int instance;
-    int count;
-};
-static std::unordered_map<int, CounterState> g_counters;  // game thread only
-static int ZoneKey(int side, int zone) { return (side & 1) * 13 + zone; }
-
+// Counters on a field card. The zone record holds the common counter (Spell, generic, ...) at +0xC. Counter types
+// the game tracks by card (Guard Counters and the like) are counted through the game's 0x140046950 lookup, which
+// walks the per-card counter list, for each listed type; summing gives the card's other counters.
 static int CounterCount(Loc l) {
     if (!g_state || l.zone < 0 || l.zone > 12 || IsMaterial(l) || !Known(l)) return 0;
-    auto it = g_counters.find(ZoneKey(l.side, l.zone));
-    if (it == g_counters.end()) return 0;
-    return InstanceOf(WordAt(l)) == it->second.instance ? it->second.count : 0;
+    const uint8_t* slot = FieldSlot(l);
+    if (!slot) return 0;
+    int count = *(const uint16_t*)(slot + kZoneCounters);
+    if (g_zoneCounter && *(const uint16_t*)(slot + kZoneCounterList)) {
+        __try {
+            for (int type = kFirstListedCounter; type <= kLastListedCounter; ++type)
+                count += g_zoneCounter((unsigned)l.side, l.zone, type);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return 0;
+        }
+    }
+    return count;
 }
 
 // ---- Target arrows ---------------------------------------------------------------------------------------
@@ -612,7 +623,6 @@ struct PendingPosition {
 static std::vector<PendingPosition> g_pendingPositions;  // game thread only
 constexpr ULONGLONG kPositionDelayMs = 500;
 static void FlushPendingPositions();
-static void RefreshCardInfoForCounter(Loc l, int instance);
 
 static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
     if (anim != 4) Log("duel anim %d (%d, 0x%X, 0x%X, 0x%X)", anim, a2, (unsigned)a2, (unsigned)a3, (unsigned)a4);
@@ -626,8 +636,9 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         g_chainBuilding = false;
         g_targetLinks.clear();
         g_pendingPositions.clear();
-        g_counters.clear();
         g_infoId = 0;
+        g_infoInstance = 0;
+        g_infoCounters = 0;
         g_infoLocated = false;
         say = L"Duel start";
         break;
@@ -637,8 +648,9 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         g_chainBuilding = false;
         g_targetLinks.clear();
         g_pendingPositions.clear();
-        g_counters.clear();
         g_infoId = 0;
+        g_infoInstance = 0;
+        g_infoCounters = 0;
         g_infoLocated = false;
         break;
     case 10:  // AttackReset
@@ -660,16 +672,8 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
         break;
     }
     case 26: {  // CardMove: card | kind << 16, from, to
-        Loc from = Unpack((uint32_t)a3), to = Unpack((uint32_t)a4);
-        // Counters stay on a card that moves to another field zone and are gone when it leaves the field.
-        if (from.zone <= 12 && !IsMaterial(from)) {
-            if (auto counter = g_counters.find(ZoneKey(from.side, from.zone)); counter != g_counters.end()) {
-                CounterState state = counter->second;
-                g_counters.erase(counter);
-                if (to.zone <= 12 && !IsMaterial(to)) g_counters[ZoneKey(to.side, to.zone)] = state;
-            }
-        }
         if (!g_dealt) break;  // the opening hands are dealt before "Duel start"
+        Loc from = Unpack((uint32_t)a3), to = Unpack((uint32_t)a4);
         if (from.zone == 15 && to.zone == 13 && (a2 >> 16) == 9) {  // a draw (kind 9; 0xB is an effect's search)
             say = to.side ? L"Opponent draws a card" : L"You draw " + CardName(to);
         } else if (from.zone == 15 && to.zone == 13) {  // added by an effect: the card is shown to both players
@@ -711,14 +715,18 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
     case 36:  // CardNegate: card, a3, instance
         say = CardName(Unpack((uint32_t)a2)) + L" is negated";
         break;
-    case 38: {  // CounterChange: side | zone << 8, count, instance
+    case 38: {  // CounterChange: side | zone << 8, new count, instance
         Loc l{a2 & 1, (a2 >> 8) & 0xFF, 0};
-        if (l.zone <= 12) {
-            if (a3 > 0 && a4 > 0) g_counters[ZoneKey(l.side, l.zone)] = {(int)a4, a3};
-            else g_counters.erase(ZoneKey(l.side, l.zone));
-            if (a4 > 0) RefreshCardInfoForCounter(l, (int)a4);
-        }
         say = CardName(l) + L" in " + Where(l) + L" now has " + std::to_wstring(a3) + (a3 == 1 ? L" counter" : L" counters");
+        break;
+    }
+    case 40: {  // SpellCounter/counter change: side | zone << 8, change, counter type. The new count is in the zone.
+        Loc l{a2 & 1, (a2 >> 8) & 0xFF, 0};
+        if (l.zone > 12 || a3 == 0) break;
+        int n = a3 > 0 ? a3 : -a3, now = CounterCount(l);
+        say = CardName(l) + L" in " + Where(l) + (a3 > 0 ? L" gains " : L" loses ") + std::to_wstring(n) +
+              (n == 1 ? L" counter" : L" counters") + L", now has " + std::to_wstring(now) +
+              (now == 1 ? L" counter" : L" counters");
         break;
     }
     case 25: {  // CursorSelect: side, zone | index << 8 (a card being picked, e.g. as a target)
@@ -948,15 +956,17 @@ static void SetCardInfo(int16_t id, const Loc* where = nullptr) {
     MenuSuppressLive(printedName);  // the details panel's own text would repeat it
     g_infoId = id;
     g_infoLocated = where != nullptr;
+    g_infoInstance = where && where->zone <= 12 ? InstanceOf(WordAt(*where)) : 0;
+    g_infoCounters = where && where->zone <= 12 ? CounterCount(*where) : 0;
     if (where) g_infoWhere = *where;
 }
 
-// A counter change on the field card I's info is for refreshes that info in place (the gain is said separately).
-static void RefreshCardInfoForCounter(Loc l, int instance) {
+// I's info for a field card can go stale when its counters change without the cursor moving. Once a frame, put
+// the count back into I's buffer when the card is still the one there.
+static void RefreshCardInfoCounters() {
     if (!g_infoLocated || g_infoId <= 0 || g_infoWhere.zone > 12 || IsMaterial(g_infoWhere) || MenuCardInfoEmpty()) return;
-    if (g_infoWhere.side != l.side || g_infoWhere.zone != l.zone) return;
-    if (InstanceOf(WordAt(g_infoWhere)) != instance) return;
-    SetCardInfo(g_infoId, &g_infoWhere);
+    if (InstanceOf(WordAt(g_infoWhere)) != g_infoInstance) return;  // another card is in that zone now
+    if (CounterCount(g_infoWhere) != g_infoCounters) SetCardInfo(g_infoId, &g_infoWhere);
 }
 
 // A located card as the cursor names it: "Polymerization, your hand, 3 of 5", "Face-down monster, the opponent's
@@ -1276,6 +1286,7 @@ static void __fastcall DuelDispatchHook(void* game, double dt) {
     g_duelDispatch(game, dt);
     CheckListSelection();
     FlushPendingPositions();
+    RefreshCardInfoCounters();
 }
 
 
@@ -1284,6 +1295,8 @@ bool DuelHooksInstall() {
             "48 83 EC 68 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 58 45 33 C9 C7 44 24 20 00 00 00 00 4C 8D 44 24 30 "
             "E8 ?? ?? ?? ?? 8B 44 24 34"))
         g_calcStats = (CalcStatsFn)(get + 0x23 + 5 + *(const int32_t*)(get + 0x24));  // its call
+    g_zoneCounter = (ZoneCounterFn)FindInGame("ZoneCounterCount",
+        "48 89 5C 24 08 57 48 83 EC 20 48 63 DA 8B F9 8B D3 41 83 F8 2E");
     if (uint8_t* fn = FindInGame("Get_EffectiveRace",
             "40 53 55 56 57 41 54 41 55 41 57 48 81 EC 90 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 80 00 00 "
             "00 8B C1 4C 63 E2 83 E0 01 44 89 44 24"))
