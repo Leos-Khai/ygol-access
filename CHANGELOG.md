@@ -18,6 +18,7 @@ The newest version comes first. Each version lists the features and fixes you'll
 - **Battle position changes read the old position.** After a change you heard the position the card was in before it, because the game writes the new one about a third of a second after announcing it. The new position is now read once the game has applied it, and before the next event's line.
 - **Extra Monster Zones mixed up.** Both zones were numbered by screen position, so your monster in the screen-right one and the opponent's in the screen-left one were both "Extra Monster Zone 2". Once either is in use each says whose it is: "your Extra Monster Zone", "the opponent's Extra Monster Zone".
 - **I in a card list.** After you moved to a list's Close or Sort button, I could say "No card selected" while the card was still on screen, and Alt+Up or Alt+Down lost your place. I keeps the card's info now.
+- **A changing Level read as counters.** Fortune Lady Earth said "6 counters", then 7, 10 and so on as its Level rose, because some card effects keep their own value in the same field as counters. Counters are now read through the game's counter check, which knows whether the card has that counter type, so only real counters are spoken. Turn counters such as Swords of Revealing Light's are still read.
 
 Thanks to weng-hang for contributing these.
 

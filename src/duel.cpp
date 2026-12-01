@@ -7,8 +7,9 @@
 // Board: Duel::PlayerState (0x143497C40), one 0xD94-byte block per side. Block +0: LP XOR a 16-bit key
 // (0x143330280). +0x0C: counts of hand, deck, graveyard, Extra Deck, banished. +0x4C: the 13 field zones in zone
 // order (5 monster, 2 Extra Monster, 5 spell/trap, field), 24 bytes each: +0 card id in the low 14 bits, +6 bit 0
-// defense position, +7 bit 0 face-up (0: set / face-down), +0xC the common counter count (word). Counter types
-// listed in the game's table (Guard Counters, ...) are counted by 0x140046950.
+// defense position, +7 bit 0 face-up (0: set / face-down), +0xC a card value (the common counter count, but also a
+// Level or ATK basis for some cards). Counters are read through 0x140046950 (the card's counter types) and
+// 0x140743ce0 (turn counters such as Swords of Revealing Light's), so only real counters are spoken.
 // +0x19C hand, +0x55C Extra Deck, +0x7B4 graveyard, +0xA0C banished: card ids in the low 14 bits of dwords.
 // Base +0x3774: turn player; +0x3788: phase (0-5).
 #include "duel.h"
@@ -94,6 +95,8 @@ using CalcStatsFn = void(__fastcall*)(int player, int zone, void* out, int a4, i
 static CalcStatsFn g_calcStats;
 using ZoneCounterFn = int(__fastcall*)(unsigned side, int zone, int type);
 static ZoneCounterFn g_zoneCounter;  // 0x140046950: a card's count for one counter type
+using CounterMaxFn = int(__fastcall*)(int cardId);
+static CounterMaxFn g_counterMax;  // 0x140743ce0: a card's turn-counter cap (0 = none)
 static bool CurrentStats(int side, int zone, int& atk, int& def) {
     if (!g_calcStats) return false;
     __try {
@@ -434,25 +437,34 @@ static uint32_t WordAt(Loc l) {
     return ((const uint32_t*)(Block(l.side) + pile))[l.index];
 }
 
-// Counters on a field card. The zone record holds the common counter (Spell, generic, ...) at +0xC. Counter types
-// the game tracks by card (Guard Counters and the like) are counted through the game's 0x140046950 lookup, which
-// walks the per-card counter list, for each listed type; summing gives the card's other counters.
-// The +0xC word and the list are shared with card-specific effects: Gravekeeper's Supernaturalist keeps the
-// materials' Level sum x100 (800) there. Counter badges are small, so a value too large for one is not a counter.
+// Counters on a field card. One common counter lives in the zone record at +0xC (word), and counter types the game
+// tracks by card (Guard Counters and the like) in its per-card counter list; the 0x140046950 lookup returns a card's
+// count for one type. The +0xC word is shared with card-specific values, though: Gravekeeper's Supernaturalist keeps
+// its materials' Level sum x100 (800) there and Fortune Lady Earth its Level (6, then 7, ...), so reading the word
+// directly reports those as counters. The lookup already answers 0 for a type the card cannot hold and the count for
+// the one common type it can, so asking it for each common type tells a counter from such a value.
+// Turn counters (Swords of Revealing Light, Final Countdown, ...) have no type and share the same +0xC word; the
+// game's 0x140743ce0 table gives the cap of the counter a card uses that way, 0 for every other card.
+constexpr int kFirstCommonCounter = 0, kLastCommonCounter = 0x2D;
 constexpr int kMaxCounter = 255;
 static int CounterCount(Loc l) {
     if (!g_state || l.zone < 0 || l.zone > 12 || IsMaterial(l) || !Known(l)) return 0;
     const uint8_t* slot = FieldSlot(l);
     if (!slot) return 0;
     auto counter = [](int n) { return n > 0 && n <= kMaxCounter ? n : 0; };
-    int count = counter(*(const uint16_t*)(slot + kZoneCounters));
-    if (g_zoneCounter && *(const uint16_t*)(slot + kZoneCounterList)) {
-        __try {
+    if (!g_zoneCounter) return counter(*(const uint16_t*)(slot + kZoneCounters));  // lookup missing: read the word
+    int count = 0;
+    __try {
+        for (int type = kFirstCommonCounter; type <= kLastCommonCounter; ++type)
+            count = std::max(count, g_zoneCounter((unsigned)l.side, l.zone, type));
+        if (*(const uint16_t*)(slot + kZoneCounterList)) {
             for (int type = kFirstListedCounter; type <= kLastListedCounter; ++type)
                 count += counter(g_zoneCounter((unsigned)l.side, l.zone, type));
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            return 0;
         }
+        if (g_counterMax && g_counterMax(CardAt(l)))
+            count = std::max(count, counter(*(const uint16_t*)(slot + kZoneCounters)));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
     }
     return count <= kMaxCounter ? count : 0;
 }
@@ -1323,6 +1335,9 @@ bool DuelHooksInstall() {
         g_calcStats = (CalcStatsFn)(get + 0x23 + 5 + *(const int32_t*)(get + 0x24));  // its call
     g_zoneCounter = (ZoneCounterFn)FindInGame("ZoneCounterCount",
         "48 89 5C 24 08 57 48 83 EC 20 48 63 DA 8B F9 8B D3 41 83 F8 2E");
+    if (uint8_t* fn = FindInGame("Get_CounterMax",
+            "48 89 5C 24 08 48 89 7C 24 10 33 FF 48 8D 1D ?? ?? ?? ?? 44 8B DF 44 8B D1 41 B9 0F 00 00 00"))
+        g_counterMax = (CounterMaxFn)fn;
     if (uint8_t* fn = FindInGame("Get_EffectiveRace",
             "40 53 55 56 57 41 54 41 55 41 57 48 81 EC 90 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 80 00 00 "
             "00 8B C1 4C 63 E2 83 E0 01 44 89 44 24"))
