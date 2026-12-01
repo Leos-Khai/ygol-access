@@ -323,6 +323,26 @@ static std::wstring ExtraZoneName(Loc l) {
     return owner ? L"the opponent's Extra Monster Zone" : L"your Extra Monster Zone";
 }
 
+// The engine's reverse lookup for an attached card: given a card's field location, the zone whose attachment list
+// holds it, packed side | zone << 8 (0xFFFF when it is not attached). 0x140051740 scans both sides' zones 0-12.
+using AttachedToFn = uint16_t(__fastcall*)(int side, int zone);
+static AttachedToFn g_attachedTo;
+static bool AttachedToMonster(Loc l, Loc& holder) {
+    if (!g_attachedTo || l.zone < 7 || l.zone > 11) return false;
+    __try {
+        uint16_t packed = g_attachedTo(l.side, l.zone);
+        if (packed == 0xFFFF) return false;
+        Loc to{packed & 1, (packed >> 8) & 0x1F, 0};
+        // Only a monster can hold an Equip Spell or a card a Trap leaves attached to it; the zone list itself is
+        // the same for every kind of attachment, so the card's own type does not change how this is read.
+        if (to.zone > 6 || (to.side == l.side && to.zone == l.zone)) return false;
+        holder = to;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 static const uint8_t* FieldSlot(Loc l) { return l.zone >= 0 && l.zone <= 12 ? Zone(l.side, l.zone) : nullptr; }
 
 static int16_t CardAt(Loc l) {
@@ -417,20 +437,24 @@ static uint32_t WordAt(Loc l) {
 // Counters on a field card. The zone record holds the common counter (Spell, generic, ...) at +0xC. Counter types
 // the game tracks by card (Guard Counters and the like) are counted through the game's 0x140046950 lookup, which
 // walks the per-card counter list, for each listed type; summing gives the card's other counters.
+// The +0xC word and the list are shared with card-specific effects: Gravekeeper's Supernaturalist keeps the
+// materials' Level sum x100 (800) there. Counter badges are small, so a value too large for one is not a counter.
+constexpr int kMaxCounter = 255;
 static int CounterCount(Loc l) {
     if (!g_state || l.zone < 0 || l.zone > 12 || IsMaterial(l) || !Known(l)) return 0;
     const uint8_t* slot = FieldSlot(l);
     if (!slot) return 0;
-    int count = *(const uint16_t*)(slot + kZoneCounters);
+    auto counter = [](int n) { return n > 0 && n <= kMaxCounter ? n : 0; };
+    int count = counter(*(const uint16_t*)(slot + kZoneCounters));
     if (g_zoneCounter && *(const uint16_t*)(slot + kZoneCounterList)) {
         __try {
             for (int type = kFirstListedCounter; type <= kLastListedCounter; ++type)
-                count += g_zoneCounter((unsigned)l.side, l.zone, type);
+                count += counter(g_zoneCounter((unsigned)l.side, l.zone, type));
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return 0;
         }
     }
-    return count;
+    return count <= kMaxCounter ? count : 0;
 }
 
 // ---- Target arrows ---------------------------------------------------------------------------------------
@@ -984,6 +1008,8 @@ static std::wstring DescribeCard(Loc l, int16_t id) {
         else if (FaceDown(slot)) say += L", set";
     }
     say += L", " + Where(l);
+    if (Loc holder; AttachedToMonster(l, holder))
+        say += L", equipped to " + CardName(holder, L"a face-down monster") + L" in " + Where(holder);
     if (InPendulumZone(l)) {
         std::wstring summary = CardSummary(id);
         say += L", Scale " + std::to_wstring(_wtoi(summary.c_str() + summary.find(L"Scale ") + 6));
@@ -1319,6 +1345,9 @@ bool DuelHooksInstall() {
     if (uint8_t* fn = FindInGame("Get_ProxyCardId",
             "81 F9 E0 31 00 00 0F 8F D4 00 00 00 0F 84 C8 00 00 00 81 F9 F8 2B 00 00"))
         g_proxyCardId = (ProxyCardIdFn)fn;
+    if (uint8_t* fn = FindInGame("Get_AttachedToZone",
+            "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 20 44 8B DA 48 8D 35 ?? ?? ?? ?? 8B D9 33 FF 0F 1F 00 45 33 D2"))
+        g_attachedTo = (AttachedToFn)fn;
     if (void** vt = FindVTable(".?AVExGameDuel@@");
         vt && MH_CreateHook(vt[5], (void*)&DuelDispatchHook, (void**)&g_duelDispatch) == MH_OK)
         MH_EnableHook(vt[5]);
