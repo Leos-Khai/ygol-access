@@ -2,6 +2,25 @@
 
 The newest version comes first. Each version lists the features and fixes you'll notice; small internal changes are left out.
 
+## Unreleased
+
+### New
+
+- **Target arrows.** The card under the cursor says what it is pointing at: "Cosmic Cyclone, the opponent's spell and trap zone 3, targeting Domain of the True Monarchs in your field zone". This works while an effect waits in a chain or an attack has been declared, so you can check the board with X before answering. A monster attacking a player rather than a monster says "attacking directly". Press C at any time for every arrow at once ("2 target links. …"), or "No target arrows".
+- **Counters.** A card with counters says how many after its name: "Swords of Revealing Light, 3 counters, your spell and trap zone 3". It works for any kind of counter, including Spell, Greed and Gate Counters. I updates the count when it changes, without you moving the cursor.
+- **A duel card's current stats in I.** On the field, I reads the monster as it is now: its name, Type, Level, Attribute, ATK and DEF, with the printed value after any that changed ("Turret Warrior … EARTH Plant (original EARTH Warrior), Level 5, ATK 2500 (original 1200)"). A card in your hand reads its current Level, so Level changes show up in it ("Erebus … Level 6 (original 8)"), and a card in the Graveyard reads a changed name ("Harpie Lady (original Harpie Queen)").
+- **What a Spell or Trap is attached to.** An Equip Spell, a Union monster or a Trap like Call of the Haunted or Kunai With Chain says which monster it is on: "equipped to Shining Angel in your monster zone 1".
+- **Missing and forbidden cards in the deck editor.** A card in your Deck says "2/3 owned" when the Trunk does not have enough copies (2 in the Trunk for the 3 the Deck uses), and "forbidden" when the card is on the forbidden list. R also counts them for each section: "13 valid of 40 cards, 20 missing, 4 forbidden".
+- **A deck's owner.** In the deck and Deck Recipes lists, the deck's duelist is read after its name: "Gem-Knight Brilliance, Owner: Julia Krystal".
+
+### Fixed
+
+- **Battle position changes read the old position.** After a change you heard the position the card was in before it, because the game writes the new one about a third of a second after announcing it. The new position is now read once the game has applied it, and before the next event's line.
+- **Extra Monster Zones mixed up.** Both zones were numbered by screen position, so your monster in the screen-right one and the opponent's in the screen-left one were both "Extra Monster Zone 2". Once either is in use each says whose it is: "your Extra Monster Zone", "the opponent's Extra Monster Zone".
+- **I in a card list.** After you moved to a list's Close or Sort button, I could say "No card selected" while the card was still on screen, and Alt+Up or Alt+Down lost your place. I keeps the card's info now.
+
+Thanks to weng-hang for contributing these.
+
 ## 0.1.8 (November 20, 2026)
 
 ### New
