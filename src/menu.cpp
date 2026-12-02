@@ -51,6 +51,12 @@ constexpr int kDeckEditorCardMode = 1;
 constexpr char kCardFlexClass[] = ".?AVwidget_CardDisplayFlex@RIX@@";
 // widget_CardDisplayFlex: +0x258/+0x260 its card list (12 bytes: id, owned, deck copies), one entry per deck copy.
 constexpr size_t kFlexCardListOffset = 0x258, kFlexCardListEndOffset = 0x260;
+// Duelist Challenges / Free Duel opponent grid (widget_pickCharacter::widget_Item): +0xF0 packs the
+// {character id, deck state} pair that FreeDuel_BuildOpponentList fills in. State 0 = locked, so the game draws
+// no name; bit 1 = the duelist has been beaten in a Challenge duel. The pair is written by 0x1408A63B0.
+constexpr char kPickCharacterItemClass[] = ".?AVwidget_Item@widget_pickCharacter@RIX@@";
+constexpr size_t kPickCharacterIdOffset = 0xF0, kPickCharacterStateOffset = 0xF4;
+constexpr uint32_t kChallengeBeaten = 2;
 
 // "Is this card new to the collection?": SetCard (0x140882D80) asks the object in a global (0x14332BD20) through
 // its vtable slot 1, (object, card id) -> bool, to draw the NEW mark. The pack screen draws its own mark, so the
@@ -969,6 +975,20 @@ static void AnnounceWidget(uint8_t* widget) {
     if (cls && strcmp(cls, kFilterCategoryClass) == 0) {
         g_filterCategory = widget;
         if (*(const int*)(widget + 0x150 + 0x24) == kCheckedSprite) focus.pieces.push_back({kAfterText, L"Filtered"});
+    }
+    if (cls && strcmp(cls, kPickCharacterItemClass) == 0) {
+        uint32_t id = *(const uint32_t*)(widget + kPickCharacterIdOffset);
+        uint32_t state = *(const uint32_t*)(widget + kPickCharacterStateOffset);
+        if (id != 0) {
+            if (state == 0) {
+                // A locked duelist is a silhouette with no name text to read.
+                focus.pieces.clear();
+                focus.ownText = true;
+                focus.pieces.push_back({nullptr, L"Locked"});
+            } else if (state & kChallengeBeaten) {
+                focus.pieces.push_back({kAfterText, L"Deck Recipe Unlocked"});
+            }
+        }
     }
     if (cls && strcmp(cls, kNumOptionsClass) == 0) {
         focus.pieces.clear();

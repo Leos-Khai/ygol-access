@@ -82,6 +82,7 @@ Notes (how menu speech works, all in `src/menu.cpp`):
 - The trunk count ("221 / 1694", "1694 cards") is said when it changes, as a description, so it follows "Selected". Its piece uses `kAfterText`, which the scroll and card filters keep: filtering re-lays out the grid, which looks like a scroll.
 - Deck stats (`widget_DeckStats::Refresh` 0x1408973A0): 10 counts from its source's vtable slot 2, in the bar's colour order (Normal, Effect, Ritual, Fusion, Synchro, Spell, Trap, Xyz, Pendulum, Link; checked against Best Hero: 40 main + 15 extra).
 - The campaign's empty duel slot reads "Not available".
+- Duelist Challenges (`widget_pickCharacter::widget_Item`): +0xF0 packs the character id (low dword) and their deck state (high dword), filled by `FreeDuel_BuildOpponentList` 0x140841900. State 0 = locked: the game draws a silhouette and no name, so the mod says "Locked". State 1 = unlocked but not beaten: the name, as before. Bit 1 set (the save has state 3) = beaten in a Challenge duel: the name plus "Deck Recipe Unlocked".
 - Reverse Duel (campaign duel list, `ScreenSelectRung`): X on a duel with it unlocked flips the screen's +0x15F0 and passes it to a one-byte setter (global 0x140C8D1E4), found through the X handler's call. The game also resets it to Normal when the cursor moves to another duel and when the list opens. Every change is said ("Reverse Duel", "Normal Duel, The Shadow Duelist").
 
 ## 5. Duels
