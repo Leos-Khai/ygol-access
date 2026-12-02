@@ -12,7 +12,7 @@ The newest version comes first. Each version lists the features and fixes you'll
 - **What a Spell or Trap is attached to.** An Equip Spell, a Union monster or a Trap like Call of the Haunted or Kunai With Chain says which monster it is on: "equipped to Shining Angel in your monster zone 1".
 - **Missing and forbidden cards in the deck editor.** A card in your Deck says "2/3 owned" when the Trunk does not have enough copies (2 in the Trunk for the 3 the Deck uses), and "forbidden" when the card is on the forbidden list. R also counts them for each section: "13 valid of 40 cards, 20 missing, 4 forbidden".
 - **A deck's owner.** In the deck and Deck Recipes lists, the deck's duelist is read after its name: "Gem-Knight Brilliance, Owner: Julia Krystal".
-- **Duelist Challenges.** Every opponent slot is now read. A locked duelist (a silhouette in the game) says "Locked" instead of nothing, and one you have beaten in a Challenge duel says "Deck Recipe Unlocked" after their name: "Bonz, Deck Recipe Unlocked".
+- **Duelist Challenges.** Every opponent slot is now read. A locked duelist (a silhouette in the game) says "Locked" instead of nothing; a duelist you have beaten in a Challenge duel says "Challenge won" after their name ("Bonz, Challenge won"), and one you lost to says "Challenge lost".
 
 ### Fixed
 

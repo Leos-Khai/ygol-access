@@ -52,11 +52,12 @@ constexpr char kCardFlexClass[] = ".?AVwidget_CardDisplayFlex@RIX@@";
 // widget_CardDisplayFlex: +0x258/+0x260 its card list (12 bytes: id, owned, deck copies), one entry per deck copy.
 constexpr size_t kFlexCardListOffset = 0x258, kFlexCardListEndOffset = 0x260;
 // Duelist Challenges / Free Duel opponent grid (widget_pickCharacter::widget_Item): +0xF0 packs the
-// {character id, deck state} pair that FreeDuel_BuildOpponentList fills in. State 0 = locked, so the game draws
-// no name; bit 1 = the duelist has been beaten in a Challenge duel. The pair is written by 0x1408A63B0.
+// {character id, deck state} pair that FreeDuel_BuildOpponentList fills in. The state is also the icon index
+// (table at 0x140A80240): 0 = locked (no name or icon), 1 = challenge_icon_new, 2 = challenge_icon_loss,
+// 3 = challenge_icon_win. The pair is written by 0x1408A63B0.
 constexpr char kPickCharacterItemClass[] = ".?AVwidget_Item@widget_pickCharacter@RIX@@";
 constexpr size_t kPickCharacterIdOffset = 0xF0, kPickCharacterStateOffset = 0xF4;
-constexpr uint32_t kChallengeBeaten = 2;
+constexpr uint32_t kChallengeLost = 2, kChallengeWon = 3;
 
 // "Is this card new to the collection?": SetCard (0x140882D80) asks the object in a global (0x14332BD20) through
 // its vtable slot 1, (object, card id) -> bool, to draw the NEW mark. The pack screen draws its own mark, so the
@@ -985,8 +986,10 @@ static void AnnounceWidget(uint8_t* widget) {
                 focus.pieces.clear();
                 focus.ownText = true;
                 focus.pieces.push_back({nullptr, L"Locked"});
-            } else if (state & kChallengeBeaten) {
-                focus.pieces.push_back({kAfterText, L"Deck Recipe Unlocked"});
+            } else if (state == kChallengeWon) {
+                focus.pieces.push_back({kAfterText, L"Challenge won"});
+            } else if (state == kChallengeLost) {
+                focus.pieces.push_back({kAfterText, L"Challenge lost"});
             }
         }
     }
