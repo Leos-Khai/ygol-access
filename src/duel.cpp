@@ -470,12 +470,14 @@ static int CounterCount(Loc l) {
 }
 
 // ---- Target arrows ---------------------------------------------------------------------------------------
-// While an activated effect waits in a chain, or an attack has been declared, the game draws an arrow from the
-// card to each of its targets. Record_AddSelectedTarget (0x14008BA20, via Record_StoreTarget 0x14008B830) stores
-// one effect target per call in the effect record: word 11 (+0x16) is the source card's instance, word 14
-// (+0x1C) the number selected, word 16 (+0x20) the number stored, and word 17 (+0x22) the first target. Attack
-// declaration (animation 12) carries the attacker and target zones instead. Both are kept only as long as the
-// arrows are: effect links while the chain is building (animations 35 to 53), attack links until the battle ends.
+// While an activated effect waits in a chain, or an attack has been declared, the game shows the source and each of
+// its targets: field targets get an arrow, and a Graveyard pick gets a CursorSelect (animation 25, which also moves
+// the picked card to the top of the pile). Record_AddSelectedTarget (0x14008BA20, via Record_StoreTarget 0x14008B830)
+// stores one field target per call in the effect record: word 11 (+0x16) is the source card's instance, word 14
+// (+0x1C) the number selected, word 16 (+0x20) the number stored, and word 17 (+0x22) the first target. It indexes
+// the 24-byte field records, so pile targets are learned from animation 25 instead. Attack declaration (animation 12)
+// carries the attacker and target zones instead. Both are kept only as long as the arrows are: effect links while the
+// chain is building (animations 35 to 53), attack links until the battle ends.
 struct TargetRef {
     Loc where;
     int16_t id;
@@ -487,6 +489,7 @@ struct TargetLink {
     int instance;
     bool attack;
     bool direct;  // an attack with no target card, at the opponent's life points
+    bool sourceKnown;  // the player may know the source (false for an opponent's face-down card)
     std::vector<TargetRef> targets;
 };
 static std::vector<TargetLink> g_targetLinks;  // game thread only
@@ -537,21 +540,45 @@ static void ClearTargetLinks(bool attack) {
     std::erase_if(g_targetLinks, [attack](const TargetLink& link) { return link.attack == attack; });
 }
 
-// A target on the field is still the card the arrow points at (it may have moved or been replaced).
-static bool TargetStillValid(const TargetRef& target) {
-    if (target.where.zone < 0 || target.where.zone > 12) return false;
-    uint32_t word = WordAt(target.where);
-    return IdOf(word) == target.id && InstanceOf(word) == target.instance;
+// Locate a recorded target. Field cards are checked in place; a pile card is found by its instance because the
+// Graveyard and banishment reorder their lists (a picked Graveyard target is moved to the top of the pile).
+static bool LocateTarget(const TargetRef& target, Loc& out) {
+    if (target.where.zone >= 0 && target.where.zone <= 12) {
+        uint32_t word = WordAt(target.where);
+        if (IdOf(word) != target.id || InstanceOf(word) != target.instance) return false;
+        out = target.where;
+        return true;
+    }
+    if (target.where.zone >= 13 && target.where.zone <= 17) {
+        Count counts[] = {kHandCount, kExtraCount, kDeckCount, kGraveyardCount, kBanishedCount};
+        size_t piles[] = {kHand, kExtraDeck, kDeck, kGraveyard, kBanished};
+        int z = target.where.zone - 13;
+        const uint32_t* words = (const uint32_t*)(Block(target.where.side) + piles[z]);
+        for (int i = 0, n = CountOf(target.where.side, counts[z]); i < n && i < 120; ++i)
+            if (IdOf(words[i]) == target.id && InstanceOf(words[i]) == target.instance) {
+                out = Loc{target.where.side, target.where.zone, i};
+                return true;
+            }
+    }
+    return false;
 }
 
-// The link's source is still where it was when it targeted (or attacked).
-static bool LinkStillValid(const TargetLink& link) { return SameCard(link.source, link.id, link.instance); }
+// The link's source is still where it was when it attacked. An effect's source may leave its zone as a cost before
+// its target is picked (Eidos banishes itself), so effect links are kept until the chain resolves.
+static bool LinkStillValid(const TargetLink& link) {
+    return !link.attack || SameCard(link.source, link.id, link.instance);
+}
+
+// Whether the player may know the source: it was known when the link was made, or it is still in a known place.
+static bool SourceKnown(const TargetLink& link) {
+    return link.sourceKnown || (SameCard(link.source, link.id, link.instance) && Known(link.source));
+}
 
 static void AddTargetLink(Loc source, int16_t sourceId, int sourceInstance, Loc target, int16_t targetId,
-                          int targetInstance, bool attack, bool direct = false) {
+                          int targetInstance, bool attack, bool direct = false, bool sourceKnown = true) {
     TargetLink* link = FindTargetLink(source, sourceInstance, attack);
     if (!link) {
-        g_targetLinks.push_back(TargetLink{source, sourceId, sourceInstance, attack, direct, {}});
+        g_targetLinks.push_back(TargetLink{source, sourceId, sourceInstance, attack, direct, sourceKnown, {}});
         link = &g_targetLinks.back();
     }
     if (direct) {
@@ -571,10 +598,12 @@ static std::wstring TargetPhrase(const TargetLink& link) {
     if (link.direct) return L"attacking directly";
     std::wstring targets;
     for (const TargetRef& target : link.targets) {
-        if (!TargetStillValid(target)) continue;
-        std::wstring name = CardName(target.where, target.where.zone <= 6 ? L"a face-down monster" : L"a set card");
+        Loc at;
+        if (!LocateTarget(target, at)) continue;
+        const wchar_t* hidden = at.zone <= 6 ? L"a face-down monster" : at.zone <= 12 ? L"a set card" : L"a card";
+        std::wstring name = CardName(at, hidden);
         if (!targets.empty()) targets += L", ";
-        targets += name + L" in " + Where(target.where);
+        targets += name + L" in " + Where(at);
     }
     return targets.empty() ? L"" : (link.attack ? L"attacking " : L"targeting ") + targets;
 }
@@ -588,7 +617,7 @@ static std::wstring TargetLinksText(Loc l, int instance) {
             continue;
         }
         // Don't announce an arrow from a card whose identity the player can't know (the opponent's face-down card).
-        if (Known(l) && it->source.side == l.side && it->source.zone == l.zone && it->instance == instance) {
+        if (Known(l) && SourceKnown(*it) && it->instance == instance) {
             std::wstring phrase = TargetPhrase(*it);
             if (!phrase.empty()) {
                 if (!out.empty()) out += L". ";
@@ -609,7 +638,7 @@ void DuelSpeakTargets() {
             it = g_targetLinks.erase(it);
             continue;
         }
-        if (!Known(it->source)) {
+        if (!it->id || !SourceKnown(*it)) {
             ++it;
             continue;
         }
@@ -617,7 +646,7 @@ void DuelSpeakTargets() {
         if (!phrase.empty()) {
             ++count;
             if (!out.empty()) out += L". ";
-            out += CardName(it->source, L"a face-down card") + L" is " + phrase;
+            out += Name(it->id) + L" is " + phrase;
         }
         ++it;
     }
@@ -768,6 +797,19 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
     case 25: {  // CursorSelect: side, zone | index << 8 (a card being picked, e.g. as a target)
         Loc l{a2 & 1, a3 & 0xFF, (a3 >> 8) & 0xFF};
         say = L"Selected: " + CardName(l) + L" in " + Where(l);
+        // Record_AddSelectedTarget only stores field targets (it indexes the 24-byte zone records), so a Graveyard
+        // pick is learned from its selection animation instead. The game moves the picked card to the top of the
+        // pile, which is the visible cue both players get; LocateTarget finds it again by instance.
+        if (g_chainBuilding && l.zone == 16 && g_lastActivationId && g_lastActivationInstance && Known(l)) {
+            int16_t targetId = CardAt(l);
+            int targetInstance = InstanceOf(WordAt(l));
+            if (targetId && targetInstance) {
+                AddTargetLink(g_lastActivation, g_lastActivationId, g_lastActivationInstance, l, targetId,
+                              targetInstance, false, false, true);
+                Log("target link: %s (%d) targets %s (%d)", ToUtf8(Name(g_lastActivationId)).c_str(),
+                    g_lastActivationInstance, ToUtf8(Name(targetId)).c_str(), targetInstance);
+            }
+        }
         break;
     }
     case 27:  // CardSwap: card A, card B
@@ -1039,12 +1081,14 @@ static std::wstring DescribeCard(Loc l, int16_t id) {
 // What is under the cursor, "Your Deck, 35 cards". id: the card there (0 for none or the Deck).
 static std::wstring CursorText(Loc l, int16_t& id) {
     id = l.zone == 15 ? 0 : CardAt(l);
+    Loc shown = l;
     std::wstring say;
     auto pile = [&](Count c) {
         int n = CountOf(l.side, c);
         say = Where(l) + L", " + (n ? std::to_wstring(n) + (n == 1 ? L" card" : L" cards") : L"empty");
         if (n && l.zone >= 16) {  // the Graveyard and banishment are face-up: name the top (last added) card
-            id = CardAt(Loc{l.side, l.zone, n - 1});
+            shown = Loc{l.side, l.zone, n - 1};
+            id = CardAt(shown);
             say += L", top " + Name(id);
         }
     };
@@ -1058,7 +1102,7 @@ static std::wstring CursorText(Loc l, int16_t& id) {
         else say = DescribeCard(l, id);
     }
     if (id) {
-        std::wstring links = TargetLinksText(l, InstanceOf(WordAt(l)));
+        std::wstring links = TargetLinksText(shown, InstanceOf(WordAt(shown)));
         if (!links.empty()) say += L", " + links;
     }
     say[0] = towupper(say[0]);  // "Your Deck", not "your Deck"
@@ -1312,7 +1356,7 @@ static void __fastcall AddSelectedTargetHook(uint8_t* record, int side, int zone
     int16_t targetId = CardAt(target);
     if (!sourceId || !targetId) return;
     int sourceInstance = InstanceOf(WordAt(source)), targetInstance = InstanceOf(WordAt(target));
-    AddTargetLink(source, sourceId, sourceInstance, target, targetId, targetInstance, false);
+    AddTargetLink(source, sourceId, sourceInstance, target, targetId, targetInstance, false, false, Known(source));
     Log("target link: %s (%d) targets %s (%d)", ToUtf8(Name(sourceId)).c_str(), sourceInstance,
         ToUtf8(Name(targetId)).c_str(), targetInstance);
 }
