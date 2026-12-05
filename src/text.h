@@ -48,6 +48,10 @@ struct RowText {
 };
 std::vector<RowText> TextOnRow(float y);
 
+// The text just below a label that is on screen (a deck's owner under "Owner"), within maxDistance clip-space
+// units and at the same x. Empty if the label or its value isn't shown.
+std::wstring TextUnderLabel(std::wstring_view label, float maxDistance);
+
 // Drops the game's private-use icon characters (button and currency glyphs) and trims spaces.
 std::wstring CleanForSpeech(std::wstring_view text);
 std::string ToUtf8(std::wstring_view text);

@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "cards.h"
@@ -38,8 +39,25 @@ constexpr size_t kChildrenOffset = 0x28, kContentOffset = 0xB8;
 constexpr size_t kElementFlagsOffset = 0x88;
 constexpr uint32_t kElementShown = 0x8;
 constexpr size_t kHelpDescriptionOffset = 0x58;
-// RIX::widget_Card: +0x100 card id (int16, -1 = none).
+// RIX::widget_Card: +0x100 card id (int16, -1 = none); +0x104 copies owned in the Trunk, +0x108 copies in this
+// deck, +0x10C display mode (1 = deck editor). The deck editor draws an unowned symbol when the deck has more
+// copies than the Trunk, and a forbidden symbol (bin\pd_limits.bin). The shortfall is spoken as "2/3 owned"
+// (Trunk copies / deck copies).
 constexpr size_t kCardIdOffset = 0x100;
+constexpr size_t kCardOwnedOffset = 0x104;
+constexpr size_t kCardDeckCountOffset = 0x108;
+constexpr size_t kCardModeOffset = 0x10C;
+constexpr int kDeckEditorCardMode = 1;
+constexpr char kCardFlexClass[] = ".?AVwidget_CardDisplayFlex@RIX@@";
+// widget_CardDisplayFlex: +0x258/+0x260 its card list (12 bytes: id, owned, deck copies), one entry per deck copy.
+constexpr size_t kFlexCardListOffset = 0x258, kFlexCardListEndOffset = 0x260;
+// Duelist Challenges / Free Duel opponent grid (widget_pickCharacter::widget_Item): +0xF0 packs the
+// {character id, deck state} pair that FreeDuel_BuildOpponentList fills in. The state is also the icon index
+// (table at 0x140A80240): 0 = locked (no name or icon), 1 = challenge_icon_new, 2 = challenge_icon_loss,
+// 3 = challenge_icon_win. The pair is written by 0x1408A63B0.
+constexpr char kPickCharacterItemClass[] = ".?AVwidget_Item@widget_pickCharacter@RIX@@";
+constexpr size_t kPickCharacterIdOffset = 0xF0, kPickCharacterStateOffset = 0xF4;
+constexpr uint32_t kChallengeLost = 2, kChallengeWon = 3;
 
 // "Is this card new to the collection?": SetCard (0x140882D80) asks the object in a global (0x14332BD20) through
 // its vtable slot 1, (object, card id) -> bool, to draw the NEW mark. The pack screen draws its own mark, so the
@@ -58,6 +76,14 @@ static bool IsNewCard(int16_t id) {
 // focus, and checked by class before each use. Game thread only.
 constexpr char kCardGridClass[] = ".?AVwidget_CardDisplay@RIX@@";
 static std::vector<const uint8_t*> g_cardGrids;
+
+// Deck editor card grids (widget_CardDisplayFlex) keep one 12-byte card list entry per deck copy at +0x258/+0x260.
+// They are remembered by section name ("Main", "Extra", "Side") when they take focus, then read by R.
+struct DeckGrid {
+    const uint8_t* grid;
+    std::wstring section;
+};
+static std::vector<DeckGrid> g_deckGrids;
 
 // "3 of 8" for a card widget inside a remembered grid, or empty.
 static std::wstring CardPosition(const uint8_t* card) {
@@ -176,6 +202,13 @@ static std::wstring Normalize(std::wstring_view text) {
 static bool Contains(std::wstring_view haystack, std::wstring_view needle) {
     std::wstring n = Normalize(needle);
     return !n.empty() && Normalize(haystack).find(n) != std::wstring::npos;
+}
+
+// A deck's name in the list ("#4: Monarchs") and in the details panel beside it ("Monarchs").
+static bool SameDeckName(std::wstring_view listed, std::wstring_view panel) {
+    if (size_t colon = listed.find(L": "); listed.starts_with(L"#") && colon != std::wstring_view::npos)
+        listed.remove_prefix(colon + 2);
+    return Normalize(listed) == Normalize(panel);
 }
 
 static Focus WidgetFocus(const uint8_t* widget) {
@@ -486,6 +519,19 @@ static void AnnouncerThread() {
             for (const Focus& f : g_items) {
                 std::wstring text = VisibleText(f);
                 if (f.cls && strstr(f.cls, "widget_PackWrapper")) text = LabelPackCounts(text);
+                if (!text.empty()) {
+                    // The deck select and Deck Recipes lists show the focused deck's details in a panel beside the
+                    // list, with the duelist under an "Owner" label. A scrolled list reuses its row labels instead
+                    // of moving focus, so match the row's name to the panel's: the panel is filled in a frame after
+                    // the row changes, and this runs once the item is ready to speak.
+                    std::wstring owner = TextUnderLabel(L"Owner", 0.05f);
+                    if (!owner.empty()) {
+                        std::wstring panel = TextUnderLabel(L"Deck Name", 0.05f);
+                        if (panel.empty()) panel = TextUnderLabel(L"User Deck", 0.05f);
+                        if (!panel.empty() && SameDeckName(text, panel))
+                            text += L", Owner: " + owner;
+                    }
+                }
                 if (f.startedEmpty && now < f.at + kLabelFillMs && !text.empty() && !othersHaveText) {
                     undecided = true;  // the only text is labels still being filled in: give the rest time to arrive
                 } else if (!text.empty()) {
@@ -644,6 +690,15 @@ static void MakeCardFocus(const uint8_t* widget, Focus& focus) {
     std::vector<Focus::Piece> card{{nullptr, cardName}};
     if (IsNewCard(id)) card.push_back({nullptr, L"New"});
     if (std::wstring position = CardPosition(widget); !position.empty()) card.push_back({nullptr, position});
+    std::wstring status;
+    if (*(const int*)(widget + kCardModeOffset) == kDeckEditorCardMode) {
+        int owned = *(const int*)(widget + kCardOwnedOffset);
+        int inDeck = *(const int*)(widget + kCardDeckCountOffset);
+        if (owned >= 0 && inDeck > owned)
+            status = std::to_wstring(owned) + L"/" + std::to_wstring(inDeck) + L" owned";
+        if (IsForbiddenCard(id)) status += (status.empty() ? L"" : L", ") + std::wstring(L"forbidden");
+    }
+    if (!status.empty()) card.push_back({nullptr, status});
     std::wstring text;
     if (const wchar_t* raw = g_cardText ? g_cardText(id) : nullptr; raw && *raw) text = CleanForSpeech(raw);
     std::wstring copies;
@@ -651,6 +706,7 @@ static void MakeCardFocus(const uint8_t* widget, Focus& focus) {
         if (!copies.empty()) copies += L'\n';
         copies += badge.text + L" copies";
     }
+    if (!status.empty()) copies += (copies.empty() ? L"" : L", ") + status;
     std::wstring info = BuildCardInfo(cardName, CardSummary(id), text, copies);
     focus.pieces = std::move(card);
     focus.card = true;
@@ -706,6 +762,46 @@ static void __fastcall DeckStatsRefreshHook(uint8_t* stats, void* a, void* b, vo
     g_deckStatsLayers = std::move(layers);
 }
 
+// Counts what is actually usable in each remembered deck grid. A deck copy is "unowned" when the Trunk has fewer
+// copies than the deck, and "forbidden" when bin\pd_limits.bin lists it; the rest are valid.
+static std::wstring DeckCountSummary() {
+    std::wstring out;
+    for (const DeckGrid& deck : g_deckGrids) {
+        const uint8_t* grid = deck.grid;
+        const char* cls = grid ? ClassName(grid) : nullptr;
+        if (!cls || strcmp(cls, kCardFlexClass) != 0) continue;
+        auto* begin = *(const uint8_t* const*)(grid + kFlexCardListOffset);
+        auto* end = *(const uint8_t* const*)(grid + kFlexCardListEndOffset);
+        if (!begin || !end || end < begin || (end - begin) % 12 != 0 || end - begin > 12 * 100) continue;
+        int total = 0, valid = 0, missing = 0, forbidden = 0;
+        std::unordered_set<int16_t> counted;
+        for (const uint8_t* entry = begin; entry < end; entry += 12) {
+            int16_t id = *(const int16_t*)entry;
+            int owned = *(const int*)(entry + 4);
+            int copies = *(const int*)(entry + 8);
+            if (id <= 0 || copies <= 0) continue;
+            ++total;
+            bool bad = false;
+            if (owned < copies) bad = true;
+            if (IsForbiddenCard(id)) {
+                ++forbidden;
+                bad = true;
+            }
+            if (!bad) ++valid;
+            // The game's "Missing N cards" counts copies beyond the Trunk's total once per card, not each
+            // duplicated grid entry.
+            if (counted.insert(id).second) missing += std::max(0, copies - owned);
+        }
+        if (total == 0) continue;
+        std::wstring section = deck.section.empty() ? L"Deck" : deck.section;
+        if (!out.empty()) out += L". ";
+        out += section + L": " + std::to_wstring(valid) + L" valid of " + std::to_wstring(total) + L" cards";
+        if (missing) out += L", " + std::to_wstring(missing) + L" missing";
+        if (forbidden) out += L", " + std::to_wstring(forbidden) + L" forbidden";
+    }
+    return out;
+}
+
 bool MenuSpeakDeckStats() {
     std::wstring stats;
     {
@@ -715,7 +811,8 @@ bool MenuSpeakDeckStats() {
         if (!shown) return false;
         stats = g_deckStats;
     }
-    SpeakW(L"Deck: " + stats, true);
+    std::wstring counts = DeckCountSummary();
+    SpeakW(L"Deck: " + stats + (counts.empty() ? L"" : L". " + counts), true);
     return true;
 }
 
@@ -855,6 +952,21 @@ static void AnnounceWidget(uint8_t* widget) {
         if (g_cardGrids.size() >= 8) g_cardGrids.erase(g_cardGrids.begin());
         g_cardGrids.push_back(widget);
     }
+    if (cls && strcmp(cls, kCardFlexClass) == 0) {
+        std::wstring section = AllText(focus);
+        if (size_t bar = section.find(L'|'); bar != std::wstring::npos) section.resize(bar);
+        while (!section.empty() && iswspace(section.back())) section.pop_back();
+        while (!section.empty() && iswspace(section.front())) section.erase(section.begin());
+        auto same = std::find_if(g_deckGrids.begin(), g_deckGrids.end(), [&](const DeckGrid& d) { return d.grid == widget; });
+        if (same != g_deckGrids.end()) {
+            same->section = std::move(section);
+        } else {
+            // A new deck editor's Main replaces the previous screen's Main; keep at most one grid per section.
+            std::erase_if(g_deckGrids, [&](const DeckGrid& d) { return d.section == section; });
+            if (g_deckGrids.size() >= 4) g_deckGrids.erase(g_deckGrids.begin());
+            g_deckGrids.push_back({widget, std::move(section)});
+        }
+    }
     if (cls && strcmp(cls, kCardClass) == 0) {
         g_focusedCard = widget;
         MakeCardFocus(widget, focus);
@@ -864,6 +976,22 @@ static void AnnounceWidget(uint8_t* widget) {
     if (cls && strcmp(cls, kFilterCategoryClass) == 0) {
         g_filterCategory = widget;
         if (*(const int*)(widget + 0x150 + 0x24) == kCheckedSprite) focus.pieces.push_back({kAfterText, L"Filtered"});
+    }
+    if (cls && strcmp(cls, kPickCharacterItemClass) == 0) {
+        uint32_t id = *(const uint32_t*)(widget + kPickCharacterIdOffset);
+        uint32_t state = *(const uint32_t*)(widget + kPickCharacterStateOffset);
+        if (id != 0) {
+            if (state == 0) {
+                // A locked duelist is a silhouette with no name text to read.
+                focus.pieces.clear();
+                focus.ownText = true;
+                focus.pieces.push_back({nullptr, L"Locked"});
+            } else if (state == kChallengeWon) {
+                focus.pieces.push_back({kAfterText, L"Challenge won"});
+            } else if (state == kChallengeLost) {
+                focus.pieces.push_back({kAfterText, L"Challenge lost"});
+            }
+        }
     }
     if (cls && strcmp(cls, kNumOptionsClass) == 0) {
         focus.pieces.clear();
@@ -976,8 +1104,14 @@ ULONGLONG MenuLastGameKeyAt() { return g_gameKeyAt; }
 
 void MenuSetCardInfo(const std::wstring& info) {
     std::lock_guard lock(g_mutex);
+    if (g_cardInfo == info) return;
     g_cardInfo = info;
     ++g_cardVersion;
+}
+
+bool MenuCardInfoEmpty() {
+    std::lock_guard lock(g_mutex);
+    return g_cardInfo.empty();
 }
 
 void MenuSuppressLive(const std::wstring& containing) {

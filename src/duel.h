@@ -13,6 +13,7 @@ void DuelSpeakGraveyard(int side);
 void DuelSpeakBanished(int side);
 void DuelSpeakExtraDeck(int side);
 void DuelSpeakTurn();
+void DuelSpeakTargets();  // every current target arrow: who is targeting or attacking what
 
 // Whether a duel is on screen (its dialogs' buttons are spoken on their own).
 bool DuelInProgress();

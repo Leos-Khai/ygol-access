@@ -54,9 +54,10 @@ constexpr DWORD kMaskKey = 0xE8;
 // In a duel (Alt + the key: the opponent's):
 //   F   field (monster, spell/trap and field zones)      G   graveyard        V   banished cards
 //   U   hand (the opponent's: a count)                    E   Extra Deck       T   turn, phase, deck counts
+//   C   current targets (who is targeting or attacking whom, field or Graveyard)
 static bool IsHotkey(DWORD vk) {
     return vk == VK_F1 || vk == VK_F5 || vk == 'R' || vk == 'H' || vk == 'I' || vk == 'F' || vk == 'G' || vk == 'V' || vk == 'U' ||
-           vk == 'E' || vk == 'T';
+           vk == 'E' || vk == 'T' || vk == 'C';
 }
 
 static LRESULT CALLBACK KeyboardHook(int code, WPARAM wParam, LPARAM lParam) {
@@ -143,7 +144,7 @@ static DWORD WINAPI Startup(void*) {
             Speak("Hotkeys. F1: this help. F5: read the screen. R: your name and DP; in the deck editor, the deck's "
                   "card counts. H: life points. I: the focused card's full info. Alt+Up and Alt+Down: the previous "
                   "and next chunk of that info. In a duel: F field, U hand, G graveyard, V banished, E Extra Deck, "
-                  "T turn and phase. Hold Alt with F, U, G, V or E for the opponent's.");
+                  "T turn and phase, C targets. Hold Alt with F, U, G, V or E for the opponent's.");
         }
         if (alt && msg.wParam == VK_UP) MenuReadCardChunk(-1);
         if (alt && msg.wParam == VK_DOWN) MenuReadCardChunk(1);
@@ -158,6 +159,7 @@ static DWORD WINAPI Startup(void*) {
         if (msg.wParam == 'U') DuelSpeakHand(side);
         if (msg.wParam == 'E') DuelSpeakExtraDeck(side);
         if (msg.wParam == 'T') DuelSpeakTurn();
+        if (msg.wParam == 'C') DuelSpeakTargets();
     }
     return 0;
 }

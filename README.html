@@ -60,9 +60,9 @@
   <tbody>
     <tr><td><kbd>F1</kbd></td><td>The list of hotkeys</td></tr>
     <tr><td><kbd>F5</kbd></td><td>All text on the screen</td></tr>
-    <tr><td><kbd>R</kbd></td><td>Your name and DP. In the deck editor: the deck's card counts, such as "Deck: 23 Effect, 12 Fusion, 15 Spell, 2 Trap"</td></tr>
+    <tr><td><kbd>R</kbd></td><td>Your name and DP. In the deck editor: the deck's card counts, such as "Deck: 23 Effect, 12 Fusion, 15 Spell, 2 Trap", then each section's valid, missing and forbidden cards</td></tr>
     <tr><td><kbd>H</kbd></td><td>Both duelists' life points</td></tr>
-    <tr><td><kbd>I</kbd></td><td>The full info of the card you are on: type, stats, text and how many copies you own</td></tr>
+    <tr><td><kbd>I</kbd></td><td>The full info of the card you are on: type, stats, text and how many copies you own. In a duel, a face-up monster on the field reads its current name, Type, Level, Attribute, ATK and DEF first, with the printed value after any that changed; a card in your hand reads its current Level, and a card in the Graveyard reads a changed name such as "Harpie Lady (original Harpie Queen)". A card with counters says how many after its name, whatever the counter type (Spell, Greed, Gate, ...), and the info updates when the count changes</td></tr>
     <tr><td><kbd>Alt</kbd>+<kbd>Up</kbd> / <kbd>Alt</kbd>+<kbd>Down</kbd></td><td>The previous or next chunk of the focused card's full info. It wraps at both ends</td></tr>
   </tbody>
 </table>
@@ -76,6 +76,7 @@
     <tr><td><kbd>V</kbd></td><td>Banished cards</td></tr>
     <tr><td><kbd>E</kbd></td><td>The Extra Deck. With Alt: its size; the opponent's cards stay hidden</td></tr>
     <tr><td><kbd>T</kbd></td><td>The turn, the phase and both Deck counts</td></tr>
+    <tr><td><kbd>C</kbd></td><td>Every current target: who is targeting or attacking what, including targets in the Graveyard and "attacking directly". "No target arrows" when there are none</td></tr>
   </tbody>
 </table>
 
@@ -83,14 +84,15 @@
 <ul>
   <li><strong>Menus and settings:</strong> the selected item, its description, setting values and volume levels, and dialog boxes.</li>
   <li><strong>Campaign:</strong> the series, the duel list (X on a duel says "Reverse Duel" or "Normal Duel": in a Reverse Duel you play as the opponent), and the story dialogue line by line with the speaker's name.</li>
+  <li><strong>Duelist Challenges:</strong> each opponent's name; a duelist you have beaten in a Challenge duel says "Challenge won" after it, one you lost to says "Challenge lost", and a locked slot is read as "Locked".</li>
   <li><strong>Cards in menus:</strong> the card's name, "New" if you haven't looked at it yet, and its place, such as "3 of 8". Press <kbd>I</kbd> for the rest.</li>
-  <li><strong>Deck editor:</strong> the sections with their card counts, the trunk, related cards, sorting ("Sort by Card Frame", then the card now under the cursor), the full card view, and the filter panel (Space in the trunk): each category says "Filtered" when it has a filter set; options say "Selected" or "Not selected"; number filters such as Level and ATK read the row you're on ("at most 4") and its value as you change it with Page Up and Page Down; after each change you hear how many cards the trunk now shows ("221 of 1694 cards"). Text Search opens a standard Windows box that your screen reader reads; type the text and press Enter. In your Deck, Space opens Card Options instead (Find in Trunk, Get more from Trunk, Undo, and more).</li>
+  <li><strong>Deck editor:</strong> the sections with their card counts, the trunk, related cards, sorting ("Sort by Card Frame", then the card now under the cursor), the full card view, and the filter panel (Space in the trunk): each category says "Filtered" when it has a filter set; options say "Selected" or "Not selected"; number filters such as Level and ATK read the row you're on ("at most 4") and its value as you change it with Page Up and Page Down; after each change you hear how many cards the trunk now shows ("221 of 1694 cards"). Cards in your Deck also say "2/3 owned" when the Trunk does not have enough copies (here, 2 in the Trunk for the 3 the Deck uses), and "forbidden" when the card is on the forbidden list. In the deck and Deck Recipes lists, the deck's owner is read after its name ("Gem-Knight Brilliance, Owner: Julia Krystal"). Text Search opens a standard Windows box that your screen reader reads; type the text and press Enter. In your Deck, Space opens Card Options instead (Find in Trunk, Get more from Trunk, Undo, and more).</li>
   <li><strong>Shop:</strong> each pack's name, price and how much of it you own ("12 of 40 cards, 20 of 120 copies"), the purchase prompt, your DP after buying, and each card you pull.</li>
 </ul>
 
 <h2 id="duels">Duels</h2>
 <ul>
-  <li><strong>The cursor:</strong> moving over a card reads its name, position, place and current ATK and DEF. When an effect has changed them, the printed value follows: "Elemental HERO Knospe, attack, your monster zone 4, ATK 700 (original 600), DEF 900 (original 1000)". Empty zones and piles are read too: "Your Graveyard, 2 cards, top Garoozis".</li>
+  <li><strong>The cursor:</strong> moving over a card reads its name, position, place and current ATK and DEF. When an effect has changed them, the printed value follows: "Elemental HERO Knospe, attack, your monster zone 4, ATK 700 (original 600), DEF 900 (original 1000)". Empty zones and piles are read too: "Your Graveyard, 2 cards, top Garoozis". A card that is currently targeting another card says what it points at, whether the target is on the field or in the Graveyard, including while you check the field before answering a chain prompt or an attack prompt: "Cosmic Cyclone, the opponent's spell and trap zone 3, targeting Domain of the True Monarchs in your field zone". A direct attacker says "attacking directly". A card with counters says how many: "Swords of Revealing Light, 3 counters, your spell and trap zone 3". This covers any counter type, including Spell Counters and named counters such as Greed or Gate Counters. A card attached to a monster says which monster it is on: "Call of the Haunted, your spell and trap zone 2, equipped to Shining Angel in your monster zone 1". That covers Equip Spells, Union monsters and Traps that stay attached, such as Kunai With Chain. Press <kbd>C</kbd> at any time to list every current target without moving the cursor.</li>
   <li><strong>Turns and life points:</strong> "Turn 3, your turn. Your Draw Phase", "You lose 1600 LP, now 6400".</li>
   <li><strong>What happens:</strong> draws, summons, Sets, activations, chains, attacks, cards moving between zones, flips, position changes, targets, coin tosses, dice rolls and shuffles, for both duelists. The opponent's hidden cards are never named.</li>
   <li><strong>Choices:</strong> the action menu (Summon, Set, Activate, Attack), zone and target prompts with the card under the cursor, phase selection, effect choices, Yes/No and OK boxes, and lists of cards to pick from, with each pick confirmed ("Air Eater selected, 2 selected", "Archfiend Soldier deselected").</li>
