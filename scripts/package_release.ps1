@@ -1,5 +1,5 @@
 # Builds the mod, runs the tests, and packages it into dist\ygol-access-<version>.zip.
-# The zip holds one ygol-access-<version> folder: the two DLLs that go in the game folder, README.html (install
+# The zip holds one ygol-access folder (unversioned, so loadstone-packages/ygol-access.json's routes match every release): the two DLLs that go in the game folder, README.html (install
 # steps and hotkeys), the changelog, this project's license and Prism's licenses.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -14,9 +14,8 @@ if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
 $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), '(?m)^project\(ygol_access VERSION (\d+\.\d+\.\d+)').Groups[1].Value
 if (-not $version) { throw "No version in CMakeLists.txt's project() line" }
-$name = "ygol-access-$version"
-$stage = Join-Path $root "build\package\$name"
-$zip = Join-Path $root "dist\$name.zip"
+$stage = Join-Path $root "build\package\ygol-access"
+$zip = Join-Path $root "dist\ygol-access-$version.zip"
 
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage, "$stage\third_party\prism", (Split-Path $zip) | Out-Null

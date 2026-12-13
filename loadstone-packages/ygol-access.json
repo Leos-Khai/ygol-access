@@ -1,0 +1,21 @@
+{
+  "manifestVersion": 1,
+  "id": "ygol-access",
+  "name": "ygol-access",
+  "description": "Screen reader accessibility for Yu-Gi-Oh! Legacy of the Duelist: Link Evolution: speaks menus, card text and duels through Prism, with hotkeys to review the board.",
+  "authors": ["Khai Shern Toh"],
+  "license": "MIT",
+  "game": "yugioh-lotd-le",
+  "platforms": ["windows/x64"],
+  "distributions": { "steam": "supported" },
+  "install": [
+    { "step": "extract-archive",
+      "routes": [
+        { "from": "ygol-access/xinput9_1_0.dll", "to": "${gameDir}/xinput9_1_0.dll" },
+        { "from": "ygol-access/prism.dll", "to": "${gameDir}/prism.dll" }
+      ] }
+  ],
+  "launch": [
+    { "step": "open-url", "url": "steam://rungameid/${steam.appId}" }
+  ]
+}

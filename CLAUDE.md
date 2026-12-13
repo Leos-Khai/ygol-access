@@ -18,6 +18,7 @@ Progress and per-item notes: `CHECKLIST.md`. Update it when an item is done.
 - `src/scan.cpp`: `FindInGame(name, pattern)` finds code by byte pattern in YuGiOh.exe's `.text` and returns null unless there is exactly one match.
   Every miss (and every `FindVTable` miss) counts towards `GameMisses()`, which the mod speaks at startup; a lookup that is allowed to fail must not go through these.
 - `README.html`: the player guide, shipped in the release zip. Releases: `/release` skill, `scripts/release.ps1`, `.github/workflows/`.
+- `loadstone-packages/`: the mod and game packages for the [Loadstone](https://github.com/bradjrenshaw/loadstone) mod manager. `release.yml` attaches a `loadstone-release.json` (zip hash plus install steps) to each release. The install routes name paths inside the zip, so its top folder stays `ygol-access/`. Keep `manifestVersion: 1` while Loadstone v0.1.0 is its newest release; that version can't read later manifest versions.
 - `third_party/prism/`: prebuilt Prism v0.18.3 (Windows x64, dynamic). API docs: `C:\Users\khais\Documents\GitHub\prism\doc\src\api`.
 - MinHook v1.3.4 comes from CMake FetchContent (`build/_deps/minhook-src`).
 - `extracted/`: every file from `YGO_2020.dat`, made by `tools/extract.py`. Generated; don't edit by hand.

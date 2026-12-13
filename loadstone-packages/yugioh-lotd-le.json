@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "kind": "game",
+  "id": "yugioh-lotd-le",
+  "name": "Yu-Gi-Oh! Legacy of the Duelist: Link Evolution",
+  "detect": {
+    "steam": { "appId": 1150640, "dirName": "Yu-Gi-Oh! Legacy of the Duelist Link Evolution" },
+    "markers": ["YuGiOh.exe"]
+  },
+  "userData": { "windows": "${gameDir}" }
+}
