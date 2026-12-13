@@ -2,6 +2,12 @@
 
 The newest version comes first. Each version lists the features and fixes you'll notice; small internal changes are left out.
 
+## Unreleased
+
+### New
+
+- **Install with Loadstone.** Each release now includes the file the Loadstone mod manager needs to install, update and uninstall the mod, and to start the game with it loaded. Installing by hand works as before. The folder inside the zip is now named `ygol-access`, without the version number.
+
 ## 0.1.8 (November 20, 2026)
 
 ### New
