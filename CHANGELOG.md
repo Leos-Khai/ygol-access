@@ -2,6 +2,16 @@
 
 The newest version comes first. Each version lists the features and fixes you'll notice; small internal changes are left out.
 
+## Unreleased
+
+### New
+
+- **Campaign duel status.** The campaign's duel list now says whether you have beaten each duel and its Reverse Duel, or that it is still locked: "A Duel in Love, Beaten, Reverse Duel beaten", "The Awakening of Evil, Not beaten", "Locked". Duels that scroll into view say it too. Locked duels used to read "Not available".
+
+### Fixed
+
+- **Battle position changes.** Changing a monster between attack and defense position, with the Change to ATK/DEF Position command or a card effect, was spoken backwards. It now says the new position: "Panther Warrior in your monster zone 3 is now in defense position".
+
 ## 0.1.9 (December 13, 2026)
 
 ### New
