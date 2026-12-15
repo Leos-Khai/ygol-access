@@ -497,9 +497,6 @@ static void AnnouncerThread() {
                     }
                 } else if (now < f.at + kDrawWaitMs) {
                     (f.pieces.empty() ? waitingEmpty : undecided) = true;
-                } else if (f.cls && strstr(f.cls, "widget_CampaignDuel") && item.empty() &&
-                           std::any_of(f.drawables.begin(), f.drawables.end(), [&](const void* d) { return DrawnSince(d, now - f.at); })) {
-                    item = L"Not available";  // the campaign's empty slot past the last duel: drawn, but no title
                 }
             }
             if (waitingEmpty && item.empty()) undecided = true;
@@ -847,6 +844,28 @@ static void __fastcall SetFocusedHook(uint8_t* widget, char focused) {
     AnnounceWidget(widget);
 }
 
+// Campaign duel rows (widget_CampaignDuel) are filled from the save's record for their duel (0x14087DFD0): +0x344 the
+// duel's state, +0x348 its Reverse Duel's (kept 0 until the duel is beaten), +0x341 set when the row shows Reverse
+// Duel at all. States: 0 locked, 1 and 2 not beaten yet (the row's "new" badge), 3 beaten.
+constexpr char kCampaignDuelClass[] = ".?AVwidget_CampaignDuel@RIX@@";
+static std::wstring CampaignDuelStatus(const uint8_t* row) {
+    int duel = *(const int*)(row + 0x344);
+    if (duel != 3) return duel == 0 ? L"Locked" : L"Not beaten";
+    if (!row[0x341]) return L"Beaten";
+    return *(const int*)(row + 0x348) == 3 ? L"Beaten, Reverse Duel beaten" : L"Beaten, Reverse Duel not beaten";
+}
+
+// The list keeps five rows and refills them as it scrolls, so a duel can arrive under the cursor with no focus
+// change (its name is then a relabel). The last focused row; game thread only, class-checked before use.
+static uint8_t* g_campaignRow;
+static std::wstring CampaignRowStatus(const void* label) {
+    const char* cls = g_campaignRow ? ClassName(g_campaignRow) : nullptr;
+    if (!cls || strcmp(cls, kCampaignDuelClass) != 0 || !g_campaignRow[kFocusedOffset]) return {};
+    Focus row = WidgetFocus(g_campaignRow);
+    if (std::none_of(row.pieces.begin(), row.pieces.end(), [&](const Focus::Piece& p) { return p.layer == label; })) return {};
+    return CampaignDuelStatus(g_campaignRow);
+}
+
 static void AnnounceWidget(uint8_t* widget) {
     Focus focus = WidgetFocus(widget);
     const char* cls = ClassName(widget);
@@ -864,6 +883,10 @@ static void AnnounceWidget(uint8_t* widget) {
     if (cls && strcmp(cls, kFilterCategoryClass) == 0) {
         g_filterCategory = widget;
         if (*(const int*)(widget + 0x150 + 0x24) == kCheckedSprite) focus.pieces.push_back({kAfterText, L"Filtered"});
+    }
+    if (cls && strcmp(cls, kCampaignDuelClass) == 0) {
+        g_campaignRow = widget;
+        focus.pieces.push_back({kAfterText, CampaignDuelStatus(widget)});
     }
     if (cls && strcmp(cls, kNumOptionsClass) == 0) {
         focus.pieces.clear();
@@ -1102,6 +1125,7 @@ static void OnTextChanged(const void* layer, std::wstring_view text, float x, fl
             // Not AnnounceItem: it would forget the row's other labels before they change too.
             Focus row{{{layer, std::move(clean)}}, {}, now};
             row.relabel = true;
+            if (std::wstring status = CampaignRowStatus(layer); !status.empty()) row.pieces.push_back({kAfterText, std::move(status)});
             g_items.push_back(std::move(row));
             g_lastFocusAt = now;
         }
