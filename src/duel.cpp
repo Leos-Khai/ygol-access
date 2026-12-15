@@ -422,15 +422,16 @@ static int __fastcall DuelAnimHook(int anim, int a2, int a3, int a4) {
     case 21:  // DeckShuffle: side
         say = (a2 & 1) ? L"Opponent's Deck is shuffled" : L"Your Deck is shuffled";
         break;
-    case 28: {  // Face or position change: card, a3 (Arefu calls it CardReturn; seen for Kunai with Chain turning an
-                // attacker to defense and for set cards flipping to be activated). The record already has the result.
+    case 28: {  // Face or position change: card, a3 (Arefu calls it CardReturn; seen for set cards flipping to be
+                // activated, Little-Winguard's End Phase effect and the Change to ATK/DEF Position command). Sent
+                // before the record changes.
         // a3 1: flipped face-up (the record still says face-down; spell/trap flips are followed by their activation);
-        // 0: battle position changed (the record has the new one).
+        // 0: battle position changed (the record still has the old one, so the new one is the other).
         Loc l = Unpack((uint32_t)a2);
         const uint8_t* slot = FieldSlot(l);
         if (!slot || l.zone > 6) break;
         if (a3 == 1) say = Name(CardAt(l)) + L" in " + Where(l) + L" is flipped face-up";
-        else say = CardName(l, L"A face-down monster") + L" in " + Where(l) + L" is now in " + PositionName(slot) + L" position";
+        else say = CardName(l, L"A face-down monster") + L" in " + Where(l) + L" is now in " + ((slot[6] & 1) ? L"attack" : L"defense") + L" position";
         break;
     }
     case 15:  // LP_Set: side, LP (8000 at the start; also when a tutorial sets the duel up again)
